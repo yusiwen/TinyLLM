@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# data is downloaded/derived, not tracked (manifest + tokenizer models are small and kept)
+data/*
+!data/manifest.json
+!data/tok*.model
+
+# run outputs
+runs/
