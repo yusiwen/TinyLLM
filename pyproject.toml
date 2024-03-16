@@ -1,0 +1,27 @@
+[project]
+name = "tiny-llm"
+version = "0.0.1"
+description = "A small LLaMA-style language model trained from scratch, with its own BPE tokenizer and bpb evaluation."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+    "numpy",
+    "pyyaml",
+    "torch",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+prep = ["huggingface-hub", "pyarrow"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
