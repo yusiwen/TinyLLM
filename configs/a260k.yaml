@@ -1,0 +1,27 @@
+name: a260k
+model:
+  d_model: 64
+  n_layer: 5
+  n_head: 8
+  n_kv_heads: 4
+  vocab_size: 512
+  multiple_of: 4
+  tie_embedding: true
+  dropout: 0.05
+  max_seq_len: 512
+  rope_theta: 10000.0
+  rmsnorm_eps: 1.0e-6
+train:
+  batch_size: 128
+  block_size: 512
+  iters: 100000
+  lr: 1.0e-3
+  warmup_iters: 1000
+  min_lr_ratio: 0.1
+  beta1: 0.9
+  beta2: 0.99
+  weight_decay: 0.01
+  grad_clip: 1.0
+  eval_interval: 5000
+  log_interval: 50
+  seed: 1234
