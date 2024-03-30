@@ -92,3 +92,14 @@ class CausalSelfAttention(nn.Module):
         return self.dropout(self.wo(y)), present
 
 
+class SwiGLU(nn.Module):
+    def __init__(self, cfg: ModelConfig):
+        super().__init__()
+        self.gate = nn.Linear(cfg.d_model, cfg.hidden_dim, bias=False)
+        self.up = nn.Linear(cfg.d_model, cfg.hidden_dim, bias=False)
+        self.down = nn.Linear(cfg.hidden_dim, cfg.d_model, bias=False)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.down(F.silu(self.gate(x)) * self.up(x))
+
+
