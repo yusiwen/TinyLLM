@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import math
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from tinyllm.config import ModelConfig
+from tinyllm.config import Config, ModelConfig
 
 
 class RMSNorm(nn.Module):
@@ -103,3 +105,84 @@ class SwiGLU(nn.Module):
         return self.down(F.silu(self.gate(x)) * self.up(x))
 
 
+class Block(nn.Module):
+    def __init__(self, cfg: ModelConfig):
+        super().__init__()
+        self.norm1 = RMSNorm(cfg.d_model, cfg.rmsnorm_eps)
+        self.attn = CausalSelfAttention(cfg)
+        self.norm2 = RMSNorm(cfg.d_model, cfg.rmsnorm_eps)
+        self.mlp = SwiGLU(cfg)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
+        past_kv: tuple[torch.Tensor, torch.Tensor] | None = None,
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+        h, kv = self.attn(self.norm1(x), cos, sin, past_kv=past_kv)
+        x = x + h
+        x = x + self.mlp(self.norm2(x))
+        return x, kv
+
+
+
+
+class Llama(nn.Module):
+    """The decoder model. forward() returns (logits, loss, present_kv)."""
+
+    def __init__(self, cfg: Config | ModelConfig):
+        super().__init__()
+        mcfg = cfg.model if isinstance(cfg, Config) else cfg
+        self.cfg = mcfg
+        self.tie_embedding = mcfg.tie_embedding
+        self.tok_emb = nn.Embedding(mcfg.vocab_size, mcfg.d_model)
+        self.blocks = nn.ModuleList([Block(mcfg) for _ in range(mcfg.n_layer)])
+        self.norm_f = RMSNorm(mcfg.d_model, mcfg.rmsnorm_eps)
+        if mcfg.tie_embedding:
+            self.lm_head = None
+        else:
+            self.lm_head = nn.Linear(mcfg.d_model, mcfg.vocab_size, bias=False)
+        self.apply(self._init_weights)
+        residual_std = 0.02 / math.sqrt(2 * mcfg.n_layer)
+        for blk in self.blocks:
+            nn.init.normal_(blk.attn.wo.weight, mean=0.0, std=residual_std)
+            nn.init.normal_(blk.mlp.down.weight, mean=0.0, std=residual_std)
+        self._rope_cache: dict[torch.device, tuple[torch.Tensor, torch.Tensor]] = {}
+
+    @staticmethod
+    def _init_weights(module: nn.Module) -> None:
+        if isinstance(module, (nn.Linear, nn.Embedding)):
+            nn.init.normal_(module.weight, mean=0.0, std=0.02)
+
+    def _rope(self, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        if device not in self._rope_cache:
+            self._rope_cache[device] = precompute_rope(
+                self.cfg.max_seq_len, self.cfg.head_dim, self.cfg.rope_theta, device=device
+            )
+        return self._rope_cache[device]
+
+    def forward(
+        self, idx: torch.Tensor, labels: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor | None, None]:
+        b, t = idx.shape
+        if t > self.cfg.max_seq_len:
+            raise ValueError(f"sequence length {t} exceeds max_seq_len {self.cfg.max_seq_len}")
+        cos, sin = self._rope(idx.device)
+        cos = cos[:t]
+        sin = sin[:t]
+        x = self.tok_emb(idx)
+        for blk in self.blocks:
+            x, _ = blk(x, cos, sin)
+        x = self.norm_f(x)
+        if self.lm_head is None:
+            logits = F.linear(x, self.tok_emb.weight)
+        else:
+            logits = self.lm_head(x)
+        loss = None
+        if labels is not None:
+            loss = F.cross_entropy(
+                logits[:, :-1].reshape(-1, self.cfg.vocab_size).float(),
+                labels[:, 1:].reshape(-1).long(),
+            )
+        return logits, loss, None
