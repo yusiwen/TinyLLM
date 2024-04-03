@@ -98,3 +98,17 @@ def load_config(path: str | Path) -> Config:
     with open(path, encoding="utf-8") as f:
         raw = yaml.safe_load(f)
     return Config.from_dict(raw)
+
+
+def count_parameters_formula(cfg: Config) -> int:
+    """Closed-form parameter count of the Llama model (see PLAN section 4.1)."""
+    m = cfg.model
+    d = m.d_model
+    per_layer = (
+        2 * d * d  # q, o
+        + 2 * (d * m.n_kv_heads * m.head_dim)  # k, v
+        + 3 * d * m.hidden_dim  # gate, up, down
+        + 2 * d  # two RMSNorm gains
+    )
+    head = d + (m.vocab_size * d if m.tie_embedding else 2 * m.vocab_size * d)
+    return m.n_layer * per_layer + head
