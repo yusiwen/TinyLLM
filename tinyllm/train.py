@@ -7,6 +7,8 @@ import random
 import numpy as np
 import torch
 
+from tinyllm.config import Config
+
 
 def autocast_for_capability(major: int, minor: int) -> tuple[str | None, bool]:
     """Autocast dtype name and GradScaler flag for a CUDA compute capability.
@@ -32,3 +34,20 @@ def seed_everything(seed: int) -> None:
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+
+
+# --------------------------------------------------------------------------- optimizer
+
+
+def build_optimizer(model: torch.nn.Module, cfg: Config) -> torch.optim.AdamW:
+    t = cfg.train
+    decay, no_decay = [], []
+    for p in model.parameters():
+        if not p.requires_grad:
+            continue
+        (decay if p.dim() >= 2 else no_decay).append(p)
+    groups = [
+        {"params": decay, "weight_decay": t.weight_decay},
+        {"params": no_decay, "weight_decay": 0.0},
+    ]
+    return torch.optim.AdamW(groups, lr=t.lr, betas=(t.beta1, t.beta2))
