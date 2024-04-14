@@ -3,7 +3,22 @@ from __future__ import annotations
 import torch
 
 from tinyllm.config import ModelConfig
-from tinyllm.model import CausalSelfAttention, precompute_rope
+from tinyllm.model import CausalSelfAttention, Llama, precompute_rope
+
+
+def test_causal_leakage(tiny_cfg):
+    """T4: changing tokens at positions > t must not change logits at positions <= t."""
+    torch.manual_seed(0)
+    model = Llama(tiny_cfg).eval()
+    idx = torch.randint(0, tiny_cfg.model.vocab_size, (1, 24))
+    out1, _, _ = model(idx)
+    idx2 = idx.clone()
+    idx2[0, 18:] = (idx2[0, 18:] + 5) % tiny_cfg.model.vocab_size
+    out2, _, _ = model(idx2)
+    assert torch.allclose(out1[:, :18], out2[:, :18], atol=1e-5)
+    assert not torch.allclose(out1[:, 18:], out2[:, 18:], atol=1e-4)
+
+
 
 
 def _attn() -> CausalSelfAttention:
