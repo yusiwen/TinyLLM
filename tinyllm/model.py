@@ -129,7 +129,12 @@ class Block(nn.Module):
 
 
 class Llama(nn.Module):
-    """The decoder model. forward() returns (logits, loss, present_kv)."""
+    """The decoder model. forward() returns (logits, loss, present_kv).
+
+    `labels`, when given, has the same shape as `idx` (HF convention): loss compares
+    logits[:, :-1] against labels[:, 1:], so a position labeled -1 is masked (prompt / padding).
+    `present_kv` is a list of per-layer (k, v) tuples when use_cache=True, else None.
+    """
 
     def __init__(self, cfg: Config | ModelConfig):
         super().__init__()
@@ -163,26 +168,112 @@ class Llama(nn.Module):
         return self._rope_cache[device]
 
     def forward(
-        self, idx: torch.Tensor, labels: torch.Tensor | None = None
-    ) -> tuple[torch.Tensor, torch.Tensor | None, None]:
+        self,
+        idx: torch.Tensor,
+        labels: torch.Tensor | None = None,
+        past_kv: list[tuple[torch.Tensor, torch.Tensor]] | None = None,
+        use_cache: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor | None, list[tuple[torch.Tensor, torch.Tensor]] | None]:
         b, t = idx.shape
-        if t > self.cfg.max_seq_len:
-            raise ValueError(f"sequence length {t} exceeds max_seq_len {self.cfg.max_seq_len}")
-        cos, sin = self._rope(idx.device)
-        cos = cos[:t]
-        sin = sin[:t]
+        if past_kv is not None and t != 1:
+            raise ValueError("with past_kv only a single new token (t == 1) is supported")
+        past_len = past_kv[0][0].shape[2] if past_kv else 0
+        if past_len + t > self.cfg.max_seq_len:
+            raise ValueError(
+                f"sequence length {past_len + t} exceeds max_seq_len {self.cfg.max_seq_len}"
+            )
+
+        cos_full, sin_full = self._rope(idx.device)
+        cos = cos_full[past_len : past_len + t]
+        sin = sin_full[past_len : past_len + t]
+
         x = self.tok_emb(idx)
-        for blk in self.blocks:
-            x, _ = blk(x, cos, sin)
+        present: list[tuple[torch.Tensor, torch.Tensor]] | None = [] if use_cache else None
+        for i, blk in enumerate(self.blocks):
+            x, kv = blk(x, cos, sin, past_kv=past_kv[i] if past_kv is not None else None)
+            if present is not None:
+                present.append(kv)
         x = self.norm_f(x)
         if self.lm_head is None:
             logits = F.linear(x, self.tok_emb.weight)
         else:
             logits = self.lm_head(x)
+
         loss = None
         if labels is not None:
-            loss = F.cross_entropy(
-                logits[:, :-1].reshape(-1, self.cfg.vocab_size).float(),
-                labels[:, 1:].reshape(-1).long(),
-            )
-        return logits, loss, None
+            if labels.shape != idx.shape:
+                raise ValueError(
+                    f"labels shape {tuple(labels.shape)} != idx shape {tuple(idx.shape)}"
+                )
+            if t > 1:
+                loss = F.cross_entropy(
+                    logits[:, :-1].reshape(-1, self.cfg.vocab_size).float(),
+                    labels[:, 1:].reshape(-1).long(),
+                )
+            else:
+                loss = logits.new_zeros(())
+        return logits, loss, present
+
+    @torch.no_grad()
+    def generate(
+        self,
+        idx: torch.Tensor,
+        max_new_tokens: int,
+        temperature: float = 0.0,
+        top_k: int | None = None,
+        top_p: float | None = None,
+        seed: int | None = None,
+        use_cache: bool = True,
+        eos_id: int | None = None,
+    ) -> torch.Tensor:
+        """Autoregressive sampling from a prompt `idx` ([B, T]). Returns the full sequence."""
+        was_training = self.training
+        self.eval()
+        try:
+            generator = None
+            if seed is not None:
+                generator = torch.Generator(device=idx.device).manual_seed(seed)
+            out = idx
+            past: list[tuple[torch.Tensor, torch.Tensor]] | None = None
+            for _ in range(max_new_tokens):
+                if use_cache:
+                    if past is None:
+                        logits, _, present = self(out, use_cache=True)
+                    else:
+                        logits, _, present = self(out[:, -1:], past_kv=past, use_cache=True)
+                    past = present
+                else:
+                    logits, _, _ = self(out)
+                next_id = sample_token(logits[:, -1, :], temperature, top_k, top_p, generator)
+                out = torch.cat((out, next_id), dim=1)
+                if eos_id is not None and bool((next_id == eos_id).all()):
+                    break
+            return out
+        finally:
+            self.train(was_training)
+
+
+def sample_token(
+    logits: torch.Tensor,
+    temperature: float = 0.0,
+    top_k: int | None = None,
+    top_p: float | None = None,
+    generator: torch.Generator | None = None,
+) -> torch.Tensor:
+    """Pick one token per row from logits [B, V]; returns [B, 1]."""
+    if temperature <= 0.0:
+        return logits.argmax(dim=-1, keepdim=True)
+    scores = logits.float() / temperature
+    if top_k is not None and top_k > 0:
+        k = min(top_k, scores.shape[-1])
+        vals, _ = torch.topk(scores, k)
+        scores = scores.masked_fill(scores < vals[:, -1:], float("-inf"))
+    probs = torch.softmax(scores, dim=-1)
+    if top_p is not None and 0.0 < top_p < 1.0:
+        sorted_probs, sorted_idx = torch.sort(probs, descending=True, dim=-1)
+        cum = torch.cumsum(sorted_probs, dim=-1)
+        drop = cum - sorted_probs > top_p
+        sorted_probs = sorted_probs.masked_fill(drop, 0.0)
+        probs = torch.zeros_like(probs).scatter_(-1, sorted_idx, sorted_probs)
+        probs = probs / probs.sum(dim=-1, keepdim=True)
+    return torch.multinomial(probs, num_samples=1, generator=generator)
