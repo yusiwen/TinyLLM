@@ -8,6 +8,7 @@ license = { text = "MIT" }
 dependencies = [
     "numpy",
     "pyyaml",
+    "sentencepiece",
     "torch",
 ]
 
