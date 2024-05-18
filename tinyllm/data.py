@@ -83,3 +83,34 @@ class DocumentSampler:
                 labels[row, :n] = doc
         self.step_index += 1
         return x, labels
+
+
+def write_uint16_tokens(
+    bin_path: str | Path,
+    offsets_path: str | Path,
+    chunks,
+    flush_tokens: int = 2_000_000,
+) -> tuple[int, int]:
+    """Write uint16 token chunks to `bin_path` and int64 document offsets to `offsets_path`.
+
+    `chunks` yields one uint16 array per document (BOS ... EOS). Returns (n_tokens, n_docs).
+    """
+    offsets = [0]
+    total = 0
+    pending: list[np.ndarray] = []
+    pending_len = 0
+    with open(bin_path, "wb") as f:
+        for arr in chunks:
+            arr = np.asarray(arr, dtype=np.uint16)
+            pending.append(arr)
+            pending_len += len(arr)
+            total += len(arr)
+            offsets.append(total)
+            if pending_len >= flush_tokens:
+                f.write(np.concatenate(pending).tobytes())
+                pending, pending_len = [], 0
+        if pending:
+            f.write(np.concatenate(pending).tobytes())
+    off_arr = np.asarray(offsets, dtype=np.int64)
+    np.save(offsets_path, off_arr)
+    return total, len(off_arr) - 1

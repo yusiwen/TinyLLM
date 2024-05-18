@@ -4,6 +4,7 @@
 Subcommands:
   download  fetch TinyStories-train.txt + TinyStories-valid.txt into data/raw/ and print sha256
   prep      normalize raw text -> data/processed/{train,val}.txt (one story per line, ASCII)
+  tokenize  encode a split with a tokenizer -> uint16 .bin + offsets.npy + stats.json (BOS/EOS per story)
 """
 
 from __future__ import annotations
@@ -12,7 +13,10 @@ import argparse
 import hashlib
 import json
 import sys
+from itertools import islice
 from pathlib import Path
+
+import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -20,7 +24,8 @@ if str(ROOT) not in sys.path:
 
 from make_tokenizer import iter_raw_stories  # noqa: E402  (scripts/ is sys.path[0])
 
-from tinyllm.tokenizer import sha256_file  # noqa: E402
+from tinyllm.data import write_uint16_tokens  # noqa: E402
+from tinyllm.tokenizer import BOS_ID, EOS_ID, Tokenizer, sha256_file  # noqa: E402
 
 DATASET_ID = "roneneldan/TinyStories"
 FILES = ("TinyStories-train.txt", "TinyStories-valid.txt")
@@ -106,6 +111,48 @@ def cmd_prep(args) -> int:
     return 0
 
 
+def cmd_tokenize(args) -> int:
+    tok = Tokenizer.load(args.tok)
+    name = Path(args.tok).stem
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    processed = Path(args.processed)
+    splits = {}
+    for split in args.splits.split(","):
+        txt = processed / f"{split}.txt"
+        if not txt.exists():
+            raise FileNotFoundError(txt)
+        bin_path = out / f"{split}.bin"
+        off_path = out / f"{split}.offsets.npy"
+
+        def chunks():
+            with open(txt, encoding="utf-8") as f:
+                while True:
+                    batch = [line.rstrip("\n") for line in islice(f, 4096)]
+                    batch = [line for line in batch if line]
+                    if not batch:
+                        break
+                    for ids in tok.encode_batch(batch):
+                        yield np.asarray([BOS_ID, *ids, EOS_ID], dtype=np.uint16)
+
+        n_tokens, n_rows = write_uint16_tokens(bin_path, off_path, chunks())
+        bytes_count = txt.stat().st_size
+        splits[split] = {
+            "rows": n_rows,
+            "tokens": n_tokens,
+            "bytes": bytes_count,
+            "tokens_per_byte": n_tokens / bytes_count,
+            "bin": str(bin_path),
+            "sha256": sha256_file(bin_path),
+            "offsets": str(off_path),
+            "offsets_sha256": sha256_file(off_path),
+        }
+        print(json.dumps({split: {k: splits[split][k] for k in ("rows", "tokens", "tokens_per_byte")}}))
+    stats = {"tokenizer": name, "tokenizer_path": args.tok, "splits": splits}
+    (out / "stats.json").write_text(json.dumps(stats, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -116,6 +163,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--raw", default="data/raw")
     p.add_argument("--out", default="data/processed")
     p.set_defaults(func=cmd_prep)
+    p = sub.add_parser("tokenize")
+    p.add_argument("--tok", required=True)
+    p.add_argument("--processed", default="data/processed")
+    p.add_argument("--out", required=True)
+    p.add_argument("--splits", default="train,val")
+    p.set_defaults(func=cmd_tokenize)
     args = ap.parse_args(argv)
     return int(args.func(args))
 
