@@ -5,6 +5,7 @@ Subcommands:
   download  fetch TinyStories-train.txt + TinyStories-valid.txt into data/raw/ and print sha256
   prep      normalize raw text -> data/processed/{train,val}.txt (one story per line, ASCII)
   tokenize  encode a split with a tokenizer -> uint16 .bin + offsets.npy + stats.json (BOS/EOS per story)
+  manifest  assemble data/manifest.json (schema 0) from prep/tokenizer stats and hashes
 """
 
 from __future__ import annotations
@@ -153,6 +154,42 @@ def cmd_tokenize(args) -> int:
     return 0
 
 
+def cmd_manifest(args) -> int:
+    data_dir = Path(args.data)
+    prep = json.loads((data_dir / "processed" / "prep_stats.json").read_text())
+    tok_path = Path(args.tok)
+    stem = tok_path.stem
+    checks = json.loads((data_dir / f"{stem}.checks.json").read_text())
+    tok_stats = json.loads((data_dir / "tokenized" / stem / "stats.json").read_text())
+    scripts = (
+        "scripts/prep_corpus.py",
+        "scripts/make_tokenizer.py",
+        "tinyllm/data.py",
+        "tinyllm/tokenizer.py",
+    )
+    manifest = {
+        "schema": 0,
+        "dataset": prep["dataset"],
+        "processed": prep["splits"],
+        "tokenizers": {
+            stem: {
+                "path": str(tok_path),
+                "sha256": checks["sha256"],
+                "vocab_size": checks["vocab_size"],
+                "byte_fallback": checks["byte_fallback"],
+                "byte_pieces": checks["byte_pieces"],
+                "checks": checks,
+                "splits": tok_stats["splits"],
+            }
+        },
+        "scripts_sha256": {name: sha256_file(ROOT / name) for name in scripts},
+    }
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    print(f"wrote {data_dir / 'manifest.json'}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -169,6 +206,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", required=True)
     p.add_argument("--splits", default="train,val")
     p.set_defaults(func=cmd_tokenize)
+    p = sub.add_parser("manifest")
+    p.add_argument("--data", default="data")
+    p.add_argument("--tok", default="data/tok512.model")
+    p.set_defaults(func=cmd_manifest)
     args = ap.parse_args(argv)
     return int(args.func(args))
 

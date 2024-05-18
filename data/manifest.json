@@ -1,0 +1,93 @@
+{
+  "schema": 0,
+  "dataset": {
+    "dataset": "roneneldan/TinyStories",
+    "revision": "f54c09fd23315a6f9c86f9dc80f725de7d8f9c64",
+    "files": {
+      "TinyStories-train.txt": {
+        "path": "data/raw/TinyStories-train.txt",
+        "bytes": 1924281556,
+        "sha256": "c5cf5e22ff13614e830afbe61a99fbcbe8bcb7dd72252b989fa1117a368d401f"
+      },
+      "TinyStories-valid.txt": {
+        "path": "data/raw/TinyStories-valid.txt",
+        "bytes": 19447282,
+        "sha256": "94e431816c4cce81ff71e4408ff8d3bda9a42e8d2663986697c3954288cb38b4"
+      }
+    }
+  },
+  "processed": {
+    "train": {
+      "path": "data/processed/train.txt",
+      "stories": 2112888,
+      "bytes": 1883650224,
+      "sha256": "f7a81fc2112b594b98ee1841702341cf13ea7c9ae4f7942601724a8ca0ac7171",
+      "val_overlap_dropped": 6601
+    },
+    "val": {
+      "path": "data/processed/val.txt",
+      "stories": 21990,
+      "bytes": 19092678,
+      "sha256": "a513a5afcae8cbd65aeccdc081ded61b6d061f93495c8d2c21d3ceb376d64f15"
+    }
+  },
+  "tokenizers": {
+    "tok512": {
+      "path": "data/tok512.model",
+      "sha256": "d4243a19a0cf1df69ed91e487f5f2a3477f3a19ac455f57307f454eeffca23f4",
+      "vocab_size": 512,
+      "byte_fallback": false,
+      "byte_pieces": 0,
+      "checks": {
+        "name": "tok512",
+        "path": "data/tok512.model",
+        "vocab_size": 512,
+        "byte_fallback": false,
+        "byte_pieces": 0,
+        "sha256": "d4243a19a0cf1df69ed91e487f5f2a3477f3a19ac455f57307f454eeffca23f4",
+        "max_piece_id": 511,
+        "sample": {
+          "path": "data/tok_sample_1234.txt",
+          "bytes": 209716417,
+          "stories": 235229,
+          "seed": 1234
+        },
+        "val_1000": {
+          "stories": 1000,
+          "unk": 0,
+          "roundtrip_equal": true,
+          "tokens_per_byte": 0.36944310075620734
+        },
+        "all_ids_below_vocab": true
+      },
+      "splits": {
+        "train": {
+          "rows": 2112888,
+          "tokens": 698220094,
+          "bytes": 1883650224,
+          "tokens_per_byte": 0.37067396329946234,
+          "bin": "data/tokenized/tok512/train.bin",
+          "sha256": "5434c81bd049f48d836c3d51d7154daf5f115c1ae1fbfd5b89d2df7cef688467",
+          "offsets": "data/tokenized/tok512/train.offsets.npy",
+          "offsets_sha256": "76c9688cfd90cd8016f8319b01eea369b540c2eb15d76c55197f4b2a0b165b4e"
+        },
+        "val": {
+          "rows": 21990,
+          "tokens": 7058360,
+          "bytes": 19092678,
+          "tokens_per_byte": 0.3696893646873424,
+          "bin": "data/tokenized/tok512/val.bin",
+          "sha256": "d07113846b584e3cd497b4fbe3888d594dc0029d7ffcb164c11121fbe940b41f",
+          "offsets": "data/tokenized/tok512/val.offsets.npy",
+          "offsets_sha256": "705a03fbaf8e5bf7c379eac43d679842fb2d72d33f60dead1b441faeb3fb5144"
+        }
+      }
+    }
+  },
+  "scripts_sha256": {
+    "scripts/prep_corpus.py": "dcaf5449e50fb0a2367b135424236b115356e84d2787faaffdfa5b5584e1a428",
+    "scripts/make_tokenizer.py": "581d2366f22615e826256f37b5804acdeac913b26cf4c907e3d60adf75d1d87e",
+    "tinyllm/data.py": "c9e121742787620d61ebe75ec8c63889b563d2c10a199101e8a58f3afcc78add",
+    "tinyllm/tokenizer.py": "7e3734bb25365360ddbfe20a0afdf7b63c0285d91a672b4000b08b48232aaa9d"
+  }
+}
