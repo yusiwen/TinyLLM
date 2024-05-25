@@ -7,7 +7,7 @@ import torch
 import torch.nn.functional as F
 
 from tinyllm.data import TokenizedSplit
-from tinyllm.evaluate import evaluate_tokens, iter_doc_windows, iter_windows
+from tinyllm.evaluate import add_bpb, evaluate_tokens, iter_doc_windows, iter_windows
 from tinyllm.model import Llama, cross_entropy
 
 
@@ -80,3 +80,10 @@ def test_tiny_config_eval_ppl_finite(make_cfg, tmp_path):
     split = _write_split(tmp_path, [[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]])
     res = evaluate_tokens(model, split, block_size=16, batch_size=4)
     assert math.isfinite(res["loss"]) and res["ppl"] > 1.0
+
+
+def test_add_bpb_formula():
+    m = add_bpb({"loss": 1.2, "n_targets": 10, "n_windows": 1, "elapsed_s": 0.0, "ppl": 3.32},
+                1000, 4000)
+    assert m["tokens_per_byte"] == 0.25
+    assert math.isclose(m["bpb"], 1.2 / math.log(2) * 0.25)

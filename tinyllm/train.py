@@ -226,7 +226,13 @@ def main(argv: list[str] | None = None) -> int:
             pad_id=PAD_TOKEN_ID,
         )
 
-        from tinyllm.evaluate import evaluate_tokens
+        from tinyllm.evaluate import (
+            add_bpb,
+            evaluate_tokens,
+            split_meta_from_manifest,
+        )
+
+        val_meta = split_meta_from_manifest(man_path, cfg.model.vocab_size, "val")
 
         def do_eval(step: int) -> dict:
             res = evaluate_tokens(
@@ -236,6 +242,7 @@ def main(argv: list[str] | None = None) -> int:
                 batch_size=64,
                 device=device,
             )
+            res = add_bpb(res, val_meta["tokens"], val_meta["bytes"])
             res["step"] = step
             return res
 

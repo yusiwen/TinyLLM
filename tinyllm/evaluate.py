@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import math
 import time
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -99,3 +101,20 @@ def evaluate_tokens(
         "n_windows": n_windows,
         "elapsed_s": time.perf_counter() - t0,
     }
+
+
+
+def add_bpb(metrics: dict, tokens_in_val: int, bytes_in_val: int) -> dict:
+    """bpb = loss/ln2 * tokens/bytes on the frozen val bytes."""
+    metrics = dict(metrics)
+    metrics["tokens_in_val"] = tokens_in_val
+    metrics["bytes_in_val"] = bytes_in_val
+    metrics["tokens_per_byte"] = tokens_in_val / bytes_in_val
+    metrics["bpb"] = metrics["loss"] / math.log(2) * tokens_in_val / bytes_in_val
+    return metrics
+
+
+def split_meta_from_manifest(manifest_path: str | Path, vocab_size: int, split: str) -> dict:
+    manifest = json.loads(Path(manifest_path).read_text())
+    tok_name = "tok512" if vocab_size == 512 else "tok2048"
+    return manifest["tokenizers"][tok_name]["splits"][split]
