@@ -1,0 +1,82 @@
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from tinyllm.data import TokenizedSplit
+from tinyllm.evaluate import evaluate_tokens, iter_doc_windows, iter_windows
+from tinyllm.model import Llama, cross_entropy
+
+
+def _write_split(tmp_path, docs):
+    tokens = np.concatenate([np.asarray(d, dtype=np.uint16) for d in docs])
+    offsets = np.zeros(len(docs) + 1, dtype=np.int64)
+    for i, d in enumerate(docs):
+        offsets[i + 1] = offsets[i] + len(d)
+    bin_path = tmp_path / "s.bin"
+    off_path = tmp_path / "s.offsets.npy"
+    tokens.tofile(bin_path)
+    np.save(off_path, offsets)
+    return TokenizedSplit(bin_path, off_path)
+
+
+def test_cross_entropy_ignore_index_matches_manual():
+    torch.manual_seed(0)
+    logits = torch.randn(2, 5, 32, requires_grad=False)
+    labels = torch.randint(0, 32, (2, 5))
+    labels[:, :2] = -1
+    got = cross_entropy(logits, labels, ignore_index=-1)
+    mask = labels.reshape(-1) != -1
+    ref = F.cross_entropy(
+        logits.reshape(-1, 32).float()[mask], labels.reshape(-1)[mask].long()
+    )
+    assert torch.allclose(got, ref, atol=1e-6)
+
+
+def test_window_protocol_padding(tmp_path):
+    split = _write_split(tmp_path, [[5, 6, 7], [8, 9, 10, 11, 12], [13, 14, 15, 16]])
+    windows = list(iter_windows(split, block_size=4))
+    assert len(windows) == 4
+    x0, l0 = windows[0]
+    assert list(x0[:3]) == [5, 6, 7]
+    assert (x0[3:] == 0).all() and (l0[3:] == -1).all()
+    assert (l0[:3] == x0[:3]).all()
+    x2, l2 = windows[2]
+    assert list(x2) == [12, 0, 0, 0] and l2.tolist() == [12, -1, -1, -1]
+    single = list(iter_doc_windows(split.document(1), block_size=4))
+    assert [a.tolist() for a, _ in single] == [a.tolist() for a, _ in windows[1:3]]
+
+
+def test_evaluate_loss_matches_manual(make_cfg, tmp_path):
+    cfg = make_cfg(model={"vocab_size": 128, "max_seq_len": 64})
+    torch.manual_seed(0)
+    model = Llama(cfg).eval()
+    docs = [torch.randint(0, 128, (9,)).tolist(), torch.randint(0, 128, (4,)).tolist()]
+    split = _write_split(tmp_path, docs)
+    res = evaluate_tokens(model, split, block_size=6, batch_size=2)
+
+    total, cnt = 0.0, 0
+    for x, labels in iter_windows(split, block_size=6):
+        with torch.no_grad():
+            logits, _, _ = model(torch.tensor(x)[None])
+        sl = logits[0, :-1].float()
+        tl = torch.tensor(labels[1:])
+        for j in range(1, 6):
+            if tl[j - 1] != -1:
+                total += float(F.cross_entropy(sl[j - 1 : j], tl[j - 1 : j].long()))
+                cnt += 1
+    assert res["n_targets"] == cnt
+    assert math.isclose(res["loss"], total / cnt, rel_tol=1e-5)
+    assert math.isclose(res["ppl"], math.exp(res["loss"]), rel_tol=1e-9)
+
+
+def test_tiny_config_eval_ppl_finite(make_cfg, tmp_path):
+    cfg = make_cfg(model={"vocab_size": 128, "max_seq_len": 64})
+    torch.manual_seed(1)
+    model = Llama(cfg).eval()
+    split = _write_split(tmp_path, [[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]])
+    res = evaluate_tokens(model, split, block_size=16, batch_size=4)
+    assert math.isfinite(res["loss"]) and res["ppl"] > 1.0

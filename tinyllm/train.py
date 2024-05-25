@@ -1,7 +1,9 @@
-"""Training helper: optimizer, autocast policy, synthetic batches and a minimal train loop."""
+"""Training: optimizer, autocast policy, synthetic/real batches, CLI entry."""
 
 from __future__ import annotations
 
+import argparse
+import hashlib
 import json
 import random
 from pathlib import Path
@@ -9,9 +11,12 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from tinyllm.config import Config
+from tinyllm.config import Config, load_config
+from tinyllm.data import PAD_TOKEN_ID, DocumentSampler, TokenizedSplit
 from tinyllm.lr import lr_at
 from tinyllm.model import Llama
+
+# --------------------------------------------------------------------------- precision
 
 
 def autocast_for_capability(major: int, minor: int) -> tuple[str | None, bool]:
@@ -80,9 +85,12 @@ def train_steps(
     steps: int,
     device: torch.device,
     *,
+    synthetic: bool = True,
+    sampler: DocumentSampler | None = None,
+    eval_fn=None,
     log_path: str | Path | None = None,
 ) -> dict:
-    """Run `steps` optimisation steps on synthetic tokens; logs one JSON line per interval."""
+    """Run `steps` optimisation steps on synthetic tokens or a DocumentSampler."""
     t = cfg.train
     dtype, use_scaler = autocast_policy(device)
     scaler = torch.amp.GradScaler("cuda", enabled=use_scaler) if device.type == "cuda" else None
@@ -92,17 +100,27 @@ def train_steps(
     loss_val = float("nan")
     first_loss = None
     grad_norm = 0.0
+    last_val: dict | None = None
+    eval_every = max(1, t.eval_interval)
     log_f = open(log_path, "a", encoding="utf-8") if log_path else None
     try:
         for step in range(steps):
             lr = lr_at(step, t.lr, t.warmup_iters, t.iters, t.min_lr_ratio)
             for group in optimizer.param_groups:
                 group["lr"] = lr
-            idx = synthetic_batch(
-                t.batch_size, t.block_size, cfg.model.vocab_size, t.seed, step, device
-            )
+            if synthetic:
+                idx = synthetic_batch(
+                    t.batch_size, t.block_size, cfg.model.vocab_size, t.seed, step, device
+                )
+                labels = idx
+            else:
+                if sampler is None:
+                    raise ValueError("real-data training needs a DocumentSampler")
+                x_np, lab_np = sampler.next_batch()
+                idx = torch.from_numpy(x_np).to(device)
+                labels = torch.from_numpy(lab_np).to(device)
             with torch.autocast(device_type=device.type, dtype=dtype, enabled=dtype is not None):
-                _, loss, _ = model(idx, labels=idx)
+                _, loss, _ = model(idx, labels=labels)
             if scaler is not None and scaler.is_enabled():
                 scaler.scale(loss).backward()
                 scaler.unscale_(optimizer)
@@ -117,21 +135,23 @@ def train_steps(
             loss_val = float(loss.detach())
             if first_loss is None:
                 first_loss = loss_val
+            row = {
+                "step": step,
+                "tokens": (step + 1) * t.batch_size * t.block_size,
+                "lr": lr,
+                "loss": loss_val,
+                "grad_norm": grad_norm,
+            }
+            if eval_fn is not None and ((step + 1) % eval_every == 0 or step == steps - 1):
+                last_val = eval_fn(step)
+                if last_val:
+                    row["val_loss"] = last_val.get("loss")
+                    if "bpb" in last_val:
+                        row["val_bpb"] = last_val["bpb"]
             if log_f is not None and (
                 step == 0 or (step + 1) % t.log_interval == 0 or step == steps - 1
             ):
-                log_f.write(
-                    json.dumps(
-                        {
-                            "step": step,
-                            "tokens": (step + 1) * t.batch_size * t.block_size,
-                            "lr": lr,
-                            "loss": loss_val,
-                            "grad_norm": grad_norm,
-                        }
-                    )
-                    + "\n"
-                )
+                log_f.write(json.dumps(row) + "\n")
                 log_f.flush()
     finally:
         if log_f is not None:
@@ -141,4 +161,115 @@ def train_steps(
         "final_loss": loss_val,
         "grad_norm": grad_norm,
         "tokens": steps * t.batch_size * t.block_size,
+        "last_val": last_val,
     }
+
+
+# --------------------------------------------------------------------------- CLI
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Train TinyLLM.")
+    ap.add_argument("--config", required=True)
+    ap.add_argument("--out_dir", default=None)
+    ap.add_argument("--synthetic", action="store_true", help="use random tokens (no data needed)")
+    ap.add_argument("--data-dir", default="data")
+    ap.add_argument("--steps", type=int, default=None, help="override train.iters")
+    ap.add_argument("--device", default="auto")
+    ap.add_argument("--seed", type=int, default=None)
+    args = ap.parse_args(argv)
+
+    cfg = load_config(args.config)
+    if args.steps is not None or args.seed is not None:
+        train = dict(cfg.train.__dict__)
+        if args.steps is not None:
+            train["iters"] = args.steps
+        if args.seed is not None:
+            train["seed"] = args.seed
+        cfg = Config(name=cfg.name, model=cfg.model, train=type(cfg.train)(**train))
+    cfg.validate()
+
+    if args.device == "auto":
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    else:
+        device = torch.device(args.device)
+    out_dir = Path(args.out_dir) if args.out_dir else Path("runs") / cfg.name
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    seed_everything(cfg.train.seed)
+    model = Llama(cfg).to(device)
+    optimizer = build_optimizer(model, cfg)
+
+    sampler = None
+    eval_fn = None
+    manifest_sha = None
+    data_dir = Path(args.data_dir)
+    if not args.synthetic:
+        man_path = data_dir / "manifest.json"
+        if not man_path.exists():
+            raise FileNotFoundError(f"{man_path} missing: run scripts/prep_corpus.py first")
+        manifest_sha = hashlib.sha256(man_path.read_bytes()).hexdigest()
+        tok_name = "tok512" if cfg.model.vocab_size == 512 else "tok2048"
+        train_split = TokenizedSplit(
+            data_dir / "tokenized" / tok_name / "train.bin",
+            data_dir / "tokenized" / tok_name / "train.offsets.npy",
+        )
+        val_split = TokenizedSplit(
+            data_dir / "tokenized" / tok_name / "val.bin",
+            data_dir / "tokenized" / tok_name / "val.offsets.npy",
+        )
+        sampler = DocumentSampler(
+            train_split,
+            cfg.train.batch_size,
+            cfg.train.block_size,
+            base_seed=cfg.train.seed,
+            pad_id=PAD_TOKEN_ID,
+        )
+
+        from tinyllm.evaluate import evaluate_tokens
+
+        def do_eval(step: int) -> dict:
+            res = evaluate_tokens(
+                model,
+                val_split,
+                block_size=cfg.train.block_size,
+                batch_size=64,
+                device=device,
+            )
+            res["step"] = step
+            return res
+
+        eval_fn = do_eval
+
+    stats = train_steps(
+        model,
+        optimizer,
+        cfg,
+        cfg.train.iters,
+        device,
+        synthetic=args.synthetic,
+        sampler=sampler,
+        eval_fn=eval_fn,
+        log_path=out_dir / "log.jsonl",
+    )
+    ckpt_path = out_dir / "ckpt.pt"
+    torch.save(
+        {
+            "config": cfg.to_dict(),
+            "config_hash": cfg.config_hash,
+            "manifest_sha256": manifest_sha,
+            "step": cfg.train.iters,
+            "model_state_dict": model.state_dict(),
+        },
+        ckpt_path,
+    )
+    (out_dir / "config.yaml").write_text(Path(args.config).read_text())
+    print(f"CONFIG_HASH {cfg.config_hash}")
+    print(f"FINAL_LOSS {stats['final_loss']:.6f}")
+    if stats.get("last_val"):
+        print("VAL " + json.dumps(stats["last_val"]))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

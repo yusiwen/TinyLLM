@@ -1,4 +1,4 @@
-"""LLaMA-style decoder building blocks."""
+"""LLaMA-style decoder: RMSNorm, RoPE, causal self-attention (GQA), SwiGLU, LM head."""
 
 from __future__ import annotations
 
@@ -9,19 +9,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from tinyllm.config import Config, ModelConfig
-
-
-class RMSNorm(nn.Module):
-    def __init__(self, dim: int, eps: float = 1e-6):
-        super().__init__()
-        self.eps = eps
-        self.weight = nn.Parameter(torch.ones(dim))
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        xf = x.float()
-        var = xf.pow(2).mean(dim=-1, keepdim=True)
-        xn = xf * torch.rsqrt(var + self.eps)
-        return (xn * self.weight.float()).to(x.dtype)
 
 
 def precompute_rope(
@@ -46,6 +33,32 @@ def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.T
     c = cos[None, None, :, :].to(dtype=x.dtype)
     s = sin[None, None, :, :].to(dtype=x.dtype)
     return torch.cat((x1 * c - x2 * s, x1 * s + x2 * c), dim=-1)
+
+
+def cross_entropy(
+    logits: torch.Tensor, labels: torch.Tensor, ignore_index: int = -1
+) -> torch.Tensor:
+    """Mean cross-entropy in fp32 over positions where labels != ignore_index."""
+    vocab = logits.shape[-1]
+    loss = F.cross_entropy(
+        logits.reshape(-1, vocab).float(),
+        labels.reshape(-1).long(),
+        ignore_index=ignore_index,
+    )
+    return loss
+
+
+class RMSNorm(nn.Module):
+    def __init__(self, dim: int, eps: float = 1e-6):
+        super().__init__()
+        self.eps = eps
+        self.weight = nn.Parameter(torch.ones(dim))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        xf = x.float()
+        var = xf.pow(2).mean(dim=-1, keepdim=True)
+        xn = xf * torch.rsqrt(var + self.eps)
+        return (xn * self.weight.float()).to(x.dtype)
 
 
 class CausalSelfAttention(nn.Module):
@@ -126,8 +139,6 @@ class Block(nn.Module):
         return x, kv
 
 
-
-
 class Llama(nn.Module):
     """The decoder model. forward() returns (logits, loss, present_kv).
 
@@ -206,12 +217,9 @@ class Llama(nn.Module):
                     f"labels shape {tuple(labels.shape)} != idx shape {tuple(idx.shape)}"
                 )
             if t > 1:
-                loss = F.cross_entropy(
-                    logits[:, :-1].reshape(-1, self.cfg.vocab_size).float(),
-                    labels[:, 1:].reshape(-1).long(),
-                )
+                loss = cross_entropy(logits[:, :-1], labels[:, 1:])
             else:
-                loss = logits.new_zeros(())
+                loss = cross_entropy(logits[:, :0], labels[:, :0])
         return logits, loss, present
 
     @torch.no_grad()
