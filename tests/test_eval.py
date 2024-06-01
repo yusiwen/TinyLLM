@@ -7,7 +7,14 @@ import torch
 import torch.nn.functional as F
 
 from tinyllm.data import TokenizedSplit
-from tinyllm.evaluate import add_bpb, evaluate_tokens, iter_doc_windows, iter_windows
+from tinyllm.evaluate import (
+    BINS,
+    add_bpb,
+    evaluate_tokens,
+    iter_doc_windows,
+    iter_windows,
+    write_report_md,
+)
 from tinyllm.model import Llama, cross_entropy
 
 
@@ -87,3 +94,34 @@ def test_add_bpb_formula():
                 1000, 4000)
     assert m["tokens_per_byte"] == 0.25
     assert math.isclose(m["bpb"], 1.2 / math.log(2) * 0.25)
+
+
+def test_bins_partition_scored_targets(make_cfg, tmp_path):
+    cfg = make_cfg(model={"vocab_size": 128, "max_seq_len": 64})
+    torch.manual_seed(0)
+    model = Llama(cfg).eval()
+    docs = [torch.randint(0, 128, (40,)).tolist(), torch.randint(0, 128, (10,)).tolist()]
+    split = _write_split(tmp_path, docs)
+    res = evaluate_tokens(model, split, block_size=32, batch_size=2)
+    assert [b["lo"] for b in res["bins"]] == [lo for lo, _ in BINS]
+    assert sum(b["tokens"] for b in res["bins"]) == res["n_targets"]
+    for b in res["bins"]:
+        if b["tokens"]:
+            assert b["loss"] is not None
+        else:
+            assert b["loss"] is None
+
+
+def test_write_report_includes_bins(tmp_path):
+    metrics = {
+        "loss": 1.5, "ppl": 4.48, "bpb": 0.8, "tokens_in_val": 100, "bytes_in_val": 250,
+        "tokens_per_byte": 0.4, "n_targets": 90, "n_windows": 3,
+        "bins": [{"lo": 1, "hi": 64, "loss": 2.0, "tokens": 40},
+                 {"lo": 65, "hi": 256, "loss": None, "tokens": 0},
+                 {"lo": 257, "hi": 512, "loss": 1.1, "tokens": 50}],
+    }
+    p = tmp_path / "report.md"
+    write_report_md(p, {"split": "val"}, metrics)
+    txt = p.read_text()
+    assert "Per-position loss" in txt and "| 1–64 | 2.0000 | 40 |" in txt
+    assert "| 65–256 | — | 0 |" in txt

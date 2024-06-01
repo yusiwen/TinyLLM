@@ -1,4 +1,10 @@
-"""Evaluation: document-window val protocol, masked CE (ignore_index=-1), loss/perplexity."""
+"""Evaluation: fixed val protocol, bpb, per-position loss bins, markdown report writer.
+
+Protocol (PLAN section 7.2): every document is cut into non-overlapping `block_size` windows
+inside the document; a short document is one window, tail-padded with PAD_TOKEN_ID and padding
+targets set to ignore_index=-1. Loss is the mean CE over all non-pad target positions (BOS/EOS
+counted). `tokens_in_val` and `bytes_in_val` come from the manifest; bpb = loss/ln2 * tokens/bytes.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +19,8 @@ import torch.nn.functional as F
 
 from tinyllm.data import PAD_TOKEN_ID, TokenizedSplit
 from tinyllm.model import Llama
+
+BINS = ((1, 64), (65, 256), (257, 512))
 
 
 def iter_doc_windows(doc: np.ndarray, block_size: int = 512, pad_id: int = PAD_TOKEN_ID):
@@ -32,10 +40,7 @@ def iter_doc_windows(doc: np.ndarray, block_size: int = 512, pad_id: int = PAD_T
 def iter_windows(split: TokenizedSplit, block_size: int = 512, pad_id: int = PAD_TOKEN_ID):
     """Yield (x, labels) for every window of every document in a split."""
     for doc_i in range(len(split)):
-        doc = split.document(doc_i)
-        if len(doc) == 0:
-            continue
-        yield from iter_doc_windows(doc, block_size=block_size, pad_id=pad_id)
+        yield from iter_doc_windows(split.document(doc_i), block_size=block_size, pad_id=pad_id)
 
 
 @torch.no_grad()
@@ -49,7 +54,7 @@ def evaluate_tokens(
     pad_id: int = PAD_TOKEN_ID,
     max_docs: int | None = None,
 ) -> dict:
-    """Score a token split with non-overlapping doc windows; padding targets are masked (-1)."""
+    """Score a token split; returns sums/means needed for loss, ppl, bpb and position bins."""
     device = torch.device(device)
     was_training = model.training
     model.eval()
@@ -57,7 +62,10 @@ def evaluate_tokens(
     total_loss = 0.0
     n_targets = 0
     n_windows = 0
+    bin_sum = [0.0] * len(BINS)
+    bin_cnt = [0] * len(BINS)
     t0 = time.perf_counter()
+
     xs: list[np.ndarray] = []
     ls: list[np.ndarray] = []
 
@@ -70,14 +78,22 @@ def evaluate_tokens(
         logits, _, _ = model(x)
         shift_logits = logits[:, :-1].float()
         shift_labels = labels[:, 1:]
+        t_len = shift_labels.shape[1]
         valid = shift_labels != -1
         safe = torch.where(valid, shift_labels, torch.zeros_like(shift_labels))
         ce = F.cross_entropy(
             shift_logits.reshape(-1, vocab), safe.reshape(-1), reduction="none"
         ).reshape(shift_labels.shape)
-        total_loss += float((ce * valid).sum())
+        masked = ce * valid
+        total_loss += float(masked.sum())
         n_targets += int(valid.sum())
         n_windows += x.shape[0]
+        pos = torch.arange(1, t_len + 1, device=device).unsqueeze(0)
+        for b, (lo, hi) in enumerate(BINS):
+            m = valid & (pos >= lo) & (pos <= hi)
+            if m.any():
+                bin_sum[b] += float(masked[m].sum())
+                bin_cnt[b] += int(m.sum())
         xs.clear()
         ls.clear()
 
@@ -93,23 +109,33 @@ def evaluate_tokens(
                 flush()
     flush()
     model.train(was_training)
+    elapsed = time.perf_counter() - t0
     loss = total_loss / n_targets if n_targets else float("nan")
+    bins = [
+        {
+            "lo": lo,
+            "hi": hi,
+            "loss": (bin_sum[b] / bin_cnt[b]) if bin_cnt[b] else None,
+            "tokens": bin_cnt[b],
+        }
+        for b, (lo, hi) in enumerate(BINS)
+    ]
     return {
         "loss": loss,
         "ppl": math.exp(min(loss, 50.0)),
         "n_targets": n_targets,
         "n_windows": n_windows,
-        "elapsed_s": time.perf_counter() - t0,
+        "bins": bins,
+        "elapsed_s": elapsed,
     }
 
 
-
 def add_bpb(metrics: dict, tokens_in_val: int, bytes_in_val: int) -> dict:
-    """bpb = loss/ln2 * tokens/bytes on the frozen val bytes."""
     metrics = dict(metrics)
     metrics["tokens_in_val"] = tokens_in_val
     metrics["bytes_in_val"] = bytes_in_val
     metrics["tokens_per_byte"] = tokens_in_val / bytes_in_val
+    metrics["ppl"] = math.exp(min(metrics["loss"], 50.0))
     metrics["bpb"] = metrics["loss"] / math.log(2) * tokens_in_val / bytes_in_val
     return metrics
 
@@ -118,3 +144,31 @@ def split_meta_from_manifest(manifest_path: str | Path, vocab_size: int, split: 
     manifest = json.loads(Path(manifest_path).read_text())
     tok_name = "tok512" if vocab_size == 512 else "tok2048"
     return manifest["tokenizers"][tok_name]["splits"][split]
+
+
+def write_report_md(path: str | Path, header: dict, metrics: dict) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["# Evaluation report", ""]
+    lines += [f"- {k}: {v}" for k, v in header.items()]
+    lines += [
+        "",
+        "| metric | value |",
+        "|---|---|",
+        f"| val loss (nats/token) | {metrics['loss']:.4f} |",
+        f"| val ppl | {metrics['ppl']:.2f} |",
+        f"| **val bpb** | **{metrics['bpb']:.4f}** |",
+        f"| tokens / bytes | {metrics['tokens_in_val']} / {metrics['bytes_in_val']}"
+        f" ({metrics['tokens_per_byte']:.4f}) |",
+        f"| scored targets | {metrics['n_targets']} |",
+        f"| windows | {metrics['n_windows']} |",
+        "",
+        "## Per-position loss",
+        "",
+        "| positions (predicted token index within window) | loss | tokens |",
+        "|---|---|---|",
+    ]
+    for b in metrics["bins"]:
+        loss_txt = f"{b['loss']:.4f}" if b["loss"] is not None else "—"
+        lines.append(f"| {b['lo']}–{b['hi']} | {loss_txt} | {b['tokens']} |")
+    path.write_text("\n".join(lines) + "\n")
