@@ -8,6 +8,7 @@ counted). `tokens_in_val` and `bytes_in_val` come from the manifest; bpb = loss/
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import time
@@ -17,6 +18,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from tinyllm.config import load_config
 from tinyllm.data import PAD_TOKEN_ID, TokenizedSplit
 from tinyllm.model import Llama
 
@@ -122,7 +124,6 @@ def evaluate_tokens(
     ]
     return {
         "loss": loss,
-        "ppl": math.exp(min(loss, 50.0)),
         "n_targets": n_targets,
         "n_windows": n_windows,
         "bins": bins,
@@ -172,3 +173,60 @@ def write_report_md(path: str | Path, header: dict, metrics: dict) -> None:
         loss_txt = f"{b['loss']:.4f}" if b["loss"] is not None else "—"
         lines.append(f"| {b['lo']}–{b['hi']} | {loss_txt} | {b['tokens']} |")
     path.write_text("\n".join(lines) + "\n")
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Evaluate a checkpoint on a tokenized split.")
+    ap.add_argument("--config", required=True)
+    ap.add_argument("--ckpt", required=True)
+    ap.add_argument("--split", default="val", choices=["val", "test"])
+    ap.add_argument("--data-dir", default="data")
+    ap.add_argument("--device", default="auto")
+    ap.add_argument("--batch-size", type=int, default=64)
+    ap.add_argument("--report", default=None)
+    ap.add_argument("--max-docs", type=int, default=None)
+    args = ap.parse_args(argv)
+
+    from tinyllm.train import seed_everything
+
+    cfg = load_config(args.config)
+    data_dir = Path(args.data_dir)
+    tok_name = "tok512" if cfg.model.vocab_size == 512 else "tok2048"
+    split = TokenizedSplit(
+        data_dir / "tokenized" / tok_name / f"{args.split}.bin",
+        data_dir / "tokenized" / tok_name / f"{args.split}.offsets.npy",
+    )
+    meta = split_meta_from_manifest(data_dir / "manifest.json", cfg.model.vocab_size, args.split)
+
+    device = args.device
+    if device == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+
+    seed_everything(cfg.train.seed)
+    model = Llama(cfg).to(device)
+    ckpt = torch.load(args.ckpt, map_location="cpu")
+    model.load_state_dict(ckpt["model_state_dict"], strict=True)
+
+    res = evaluate_tokens(
+        model, split, block_size=cfg.train.block_size, batch_size=args.batch_size,
+        device=device, max_docs=args.max_docs,
+    )
+    metrics = add_bpb(res, meta["tokens"], meta["bytes"])
+    print(json.dumps(metrics, indent=2))
+    if args.report:
+        header = {
+            "split": args.split,
+            "config": args.config,
+            "config_hash": cfg.config_hash,
+            "ckpt": args.ckpt,
+            "device": torch.cuda.get_device_name(0) if str(device).startswith("cuda") else "cpu",
+            "dtype": "fp32 eval (weights loaded from ckpt)",
+            "torch": torch.__version__,
+            "cuda": torch.version.cuda,
+        }
+        write_report_md(args.report, header, metrics)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
