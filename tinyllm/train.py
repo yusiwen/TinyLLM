@@ -62,6 +62,63 @@ def build_optimizer(model: torch.nn.Module, cfg: Config) -> torch.optim.AdamW:
     return torch.optim.AdamW(groups, lr=t.lr, betas=(t.beta1, t.beta2))
 
 
+# --------------------------------------------------------------------------- checkpoints
+
+
+def save_checkpoint(
+    path: str | Path,
+    model: Llama,
+    optimizer: torch.optim.Optimizer | None,
+    step: int,
+    cfg: Config,
+    manifest_sha256: str | None = None,
+    tokenizer_sha256: str | None = None,
+) -> None:
+    """Self-describing checkpoint: config + hashes + rng + weights (+ optimizer for resume)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "format": 1,
+        "config": cfg.to_dict(),
+        "config_hash": cfg.config_hash,
+        "step": step,
+        "seed": cfg.train.seed,
+        "manifest_sha256": manifest_sha256,
+        "tokenizer_sha256": tokenizer_sha256,
+        "rng_state": torch.get_rng_state(),
+        "model_state_dict": model.state_dict(),
+        "optimizer_state_dict": optimizer.state_dict() if optimizer is not None else None,
+    }
+    torch.save(payload, path)
+
+
+def load_checkpoint(path: str | Path, map_location: str = "cpu") -> dict:
+    return torch.load(path, map_location=map_location)
+
+
+_ARCH_KEYS = (
+    "d_model", "n_layer", "n_head", "n_kv_heads", "vocab_size", "multiple_of", "tie_embedding",
+)
+
+
+def init_from_checkpoint(
+    model: Llama,
+    ckpt: dict,
+    expected_tokenizer_sha256: str | None = None,
+) -> Llama:
+    """Weights-only initialisation for a new training run (fresh optimizer, step 0)."""
+    saved = ckpt.get("config", {}).get("model", {})
+    current = model.cfg.__dict__
+    for key in _ARCH_KEYS:
+        if key in saved and saved[key] != current[key]:
+            raise ValueError(f"init_from mismatch on {key}: {saved[key]} != {current[key]}")
+    saved_tok = ckpt.get("tokenizer_sha256")
+    if expected_tokenizer_sha256 and saved_tok and saved_tok != expected_tokenizer_sha256:
+        raise ValueError("init_from checkpoint tokenizer_sha256 mismatch")
+    model.load_state_dict(ckpt["model_state_dict"], strict=True)
+    return model
+
+
 # --------------------------------------------------------------------------- training
 
 
@@ -177,6 +234,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--steps", type=int, default=None, help="override train.iters")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--seed", type=int, default=None)
+    ap.add_argument(
+        "--init-from", default=None, help="initialise weights from a checkpoint (step 0)"
+    )
+    ap.add_argument("--manifest-sha", default=None)
+    ap.add_argument("--tokenizer-sha", default=None)
     args = ap.parse_args(argv)
 
     cfg = load_config(args.config)
@@ -198,18 +260,28 @@ def main(argv: list[str] | None = None) -> int:
 
     seed_everything(cfg.train.seed)
     model = Llama(cfg).to(device)
+    if args.init_from:
+        ckpt = load_checkpoint(args.init_from, map_location="cpu")
+        init_from_checkpoint(model, ckpt, expected_tokenizer_sha256=args.tokenizer_sha)
+        print(f"INIT_FROM {args.init_from} step=0 (weights only)")
     optimizer = build_optimizer(model, cfg)
 
     sampler = None
     eval_fn = None
-    manifest_sha = None
+    manifest_sha = args.manifest_sha
+    tok_sha = args.tokenizer_sha
     data_dir = Path(args.data_dir)
     if not args.synthetic:
         man_path = data_dir / "manifest.json"
         if not man_path.exists():
             raise FileNotFoundError(f"{man_path} missing: run scripts/prep_corpus.py first")
-        manifest_sha = hashlib.sha256(man_path.read_bytes()).hexdigest()
+        manifest_sha = manifest_sha or hashlib.sha256(man_path.read_bytes()).hexdigest()
         tok_name = "tok512" if cfg.model.vocab_size == 512 else "tok2048"
+        tok_path = data_dir / f"{tok_name}.model"
+        if tok_path.exists():
+            from tinyllm.tokenizer import sha256_file
+
+            tok_sha = tok_sha or sha256_file(tok_path)
         train_split = TokenizedSplit(
             data_dir / "tokenized" / tok_name / "train.bin",
             data_dir / "tokenized" / tok_name / "train.offsets.npy",
@@ -260,15 +332,14 @@ def main(argv: list[str] | None = None) -> int:
         log_path=out_dir / "log.jsonl",
     )
     ckpt_path = out_dir / "ckpt.pt"
-    torch.save(
-        {
-            "config": cfg.to_dict(),
-            "config_hash": cfg.config_hash,
-            "manifest_sha256": manifest_sha,
-            "step": cfg.train.iters,
-            "model_state_dict": model.state_dict(),
-        },
+    save_checkpoint(
         ckpt_path,
+        model,
+        optimizer,
+        step=cfg.train.iters,
+        cfg=cfg,
+        manifest_sha256=manifest_sha,
+        tokenizer_sha256=tok_sha,
     )
     (out_dir / "config.yaml").write_text(Path(args.config).read_text())
     print(f"CONFIG_HASH {cfg.config_hash}")
