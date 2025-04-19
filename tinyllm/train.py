@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import random
+import time
 from pathlib import Path
 
 import numpy as np
@@ -160,6 +161,8 @@ def train_steps(
     last_val: dict | None = None
     eval_every = max(1, t.eval_interval)
     log_f = open(log_path, "a", encoding="utf-8") if log_path else None
+    t_start = time.perf_counter()
+    n_params = sum(p.numel() for p in model.parameters())
     try:
         for step in range(steps):
             lr = lr_at(step, t.lr, t.warmup_iters, t.iters, t.min_lr_ratio)
@@ -208,6 +211,16 @@ def train_steps(
             if log_f is not None and (
                 step == 0 or (step + 1) % t.log_interval == 0 or step == steps - 1
             ):
+                elapsed = max(time.perf_counter() - t_start, 1e-9)
+                tok_total = (step + 1) * t.batch_size * t.block_size
+                row["tok_per_s"] = tok_total / elapsed
+                row["tflops"] = 6.0 * n_params * tok_total / elapsed / 1e12
+                row["peak_mem_gb"] = (
+                    torch.cuda.max_memory_allocated(device) / 1e9
+                    if device.type == "cuda"
+                    else 0.0
+                )
+                row["elapsed_s"] = elapsed
                 log_f.write(json.dumps(row) + "\n")
                 log_f.flush()
     finally:
