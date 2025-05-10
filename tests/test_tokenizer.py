@@ -3,6 +3,8 @@ from __future__ import annotations
 import random
 from pathlib import Path
 
+import pytest
+
 from tinyllm.tokenizer import BOS_ID, EOS_ID, Tokenizer
 
 LETTERS = "abcdefghijklmnopqrstuvwxyz"
@@ -42,6 +44,22 @@ def test_1000_story_roundtrip_byte_equal_unk_zero(tmp_path):
     rng = random.Random(1234)
     for _ in range(1000):
         text = _story(rng)
+        ids = tok.encode(text)
+        assert tok.count_unk(ids) == 0
+        assert tok.decode(ids) == text
+
+
+def test_5k_val_stories_roundtrip_unk_zero():
+    """Real Era A val shard: first 5,000 TinyStories-valid stories, tok512 byte-equal, unk = 0."""
+    root = Path(__file__).resolve().parents[1]
+    val = root / "data" / "processed" / "val.txt"
+    model = root / "data" / "tok512.model"
+    if not val.exists() or not model.exists():
+        pytest.skip("Era A processed val / tok512.model not present")
+    tok = Tokenizer.load(model)
+    lines = val.read_text(encoding="utf-8").splitlines()[:5000]
+    assert len(lines) == 5000
+    for text in lines:
         ids = tok.encode(text)
         assert tok.count_unk(ids) == 0
         assert tok.decode(ids) == text
