@@ -9,8 +9,19 @@ dependencies = [
     "numpy",
     "pyyaml",
     "sentencepiece",
-    "torch",
+    "torch==2.3.0",
 ]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+torch = { index = "pytorch" }
+
+[[tool.uv.index]]
+name = "pytorch"
+url = "https://download.pytorch.org/whl/cu121"
+explicit = true
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
