@@ -1,6 +1,22 @@
 # Hardware notes — RTX A2000 12GB + RTX 2080 Ti 22GB
 
-Date: 2024-07-13. Harness: torch 2.3.0+cu121, CUDA 12.1, host45.
+Date: 2025-10-18. Active harness: DGX Spark (GB10), torch 2.9.0+cu130, CUDA 13.0.
+The host45 A2000 / 2080 Ti notes below are kept as the previous-machine reference.
+
+## Active machine — DGX Spark (GB10), from 2025-10-18
+
+| item | value |
+|---|---|
+| GPU | NVIDIA GB10 (Blackwell), compute capability sm_121 |
+| Memory | 128 GB unified (GPU + CPU shared) |
+| Precision | **bf16** autocast, fp32 loss, no GradScaler |
+| PyTorch stack | torch 2.9.0+cu130 (CUDA 13.0); pin lives in `pyproject.toml` + `uv.lock` |
+| Device | single GPU, `cuda:0`; `nvidia-smi` and torch agree on one device |
+
+Everything from this date runs on Spark. Reports keep device-specific throughput: Spark reports hold
+GB10 numbers, the earlier A2000 / 2080 Ti reports keep their original numbers and are never edited.
+
+## Previous machine — host45 (RTX A2000 12GB + RTX 2080 Ti 22GB), 2024-03 → 2025-09
 
 ## Cards
 
