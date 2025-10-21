@@ -62,7 +62,7 @@ class RMSNorm(nn.Module):
 
 
 class CausalSelfAttention(nn.Module):
-    """Causal self-attention via SDPA; GQA by repeat_interleave on K/V (works on torch 2.3+)."""
+    """Causal self-attention via SDPA; GQA uses SDPA `enable_gqa=` (torch >= 2.5)."""
 
     def __init__(self, cfg: ModelConfig):
         super().__init__()
@@ -93,16 +93,11 @@ class CausalSelfAttention(nn.Module):
             v = torch.cat((past_kv[1], v), dim=2)
         present = (k, v)
 
-        # GQA: expand K/V heads to match Q heads. `enable_gqa=` needs torch >= 2.5; keep the
-        # manual path so the code runs on the 2.3.0+cu121 old-card stack as well.
-        k_attn, v_attn = k, v
-        if self.n_kv_heads != self.n_head:
-            rep = self.n_head // self.n_kv_heads
-            k_attn = k_attn.repeat_interleave(rep, dim=1)
-            v_attn = v_attn.repeat_interleave(rep, dim=1)
-
+        # GQA: let SDPA broadcast the K/V heads itself (`enable_gqa=` exists on torch >= 2.5).
         is_causal = past_kv is None and t > 1
-        y = F.scaled_dot_product_attention(q, k_attn, v_attn, is_causal=is_causal)
+        y = F.scaled_dot_product_attention(
+            q, k, v, is_causal=is_causal, enable_gqa=self.n_kv_heads != self.n_head
+        )
         y = y.transpose(1, 2).contiguous().view(b, t, self.n_head * self.head_dim)
         return self.dropout(self.wo(y)), present
 

@@ -97,3 +97,25 @@ def test_sdpa_matches_manual_eval(tiny_cfg):
     ref = F.scaled_dot_product_attention(q, k, v, is_causal=True)
     ref = ref.transpose(1, 2).contiguous().view(b, t, -1)
     assert torch.allclose(y, attn.wo(ref), atol=1e-6)
+
+
+def test_attention_passes_enable_gqa(make_cfg, monkeypatch):
+    """Row 51: GQA is delegated to SDPA via enable_gqa=True, without repeat_interleave."""
+    torch.manual_seed(0)
+    cfg = make_cfg(model={"n_kv_heads": 4, "n_head": 8})
+    attn = Llama(cfg).eval().blocks[0].attn
+    x = torch.randn(1, 6, cfg.model.d_model)
+    cos, sin = precompute_rope(6, cfg.model.head_dim, cfg.model.rope_theta)
+    seen = {}
+    orig = F.scaled_dot_product_attention
+
+    def spy(q, k, v, *args, **kwargs):
+        seen["enable_gqa"] = kwargs.get("enable_gqa")
+        seen["k_heads"] = k.shape[1]
+        return orig(q, k, v, *args, **kwargs)
+
+    monkeypatch.setattr(F, "scaled_dot_product_attention", spy)
+    y, _ = attn(x, cos, sin)
+    assert torch.isfinite(y).all()
+    assert seen["enable_gqa"] is True
+    assert seen["k_heads"] == cfg.model.n_kv_heads
