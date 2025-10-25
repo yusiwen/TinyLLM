@@ -38,6 +38,23 @@ def autocast_policy(device: torch.device) -> tuple[torch.dtype | None, bool]:
     return getattr(torch, name), use_scaler
 
 
+def configure_device_fallbacks(device: torch.device) -> str:
+    """sm_121 (GB10) fallbacks: force the mem-efficient SDPA kernel; torch.compile stays off.
+
+    On GB10 the flash/cudnn SDPA kernels are not usable, so we pin SDPA to mem_efficient and keep
+    deterministic eager execution. On other devices the defaults are left untouched.
+    """
+    if device.type == "cuda" and torch.cuda.is_available():
+        if torch.cuda.get_device_capability(device) == (12, 1):
+            torch.backends.cuda.enable_flash_sdp(False)
+            if hasattr(torch.backends.cuda, "enable_cudnn_sdp"):
+                torch.backends.cuda.enable_cudnn_sdp(False)
+            torch.backends.cuda.enable_math_sdp(False)
+            torch.backends.cuda.enable_mem_efficient_sdp(True)
+            return "mem_efficient"
+    return "default"
+
+
 def seed_everything(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
@@ -268,6 +285,8 @@ def main(argv: list[str] | None = None) -> int:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     else:
         device = torch.device(args.device)
+    backend = configure_device_fallbacks(device)
+    print(f"SDPA_BACKEND {backend}")
     out_dir = Path(args.out_dir) if args.out_dir else Path("runs") / cfg.name
     out_dir.mkdir(parents=True, exist_ok=True)
 
