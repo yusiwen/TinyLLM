@@ -9,7 +9,7 @@ dependencies = [
     "numpy",
     "pyyaml",
     "sentencepiece",
-    "torch==2.9.0",
+    "torch==2.9.1",
 ]
 
 [tool.uv]
