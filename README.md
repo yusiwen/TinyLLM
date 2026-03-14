@@ -28,3 +28,11 @@ configs is val bpb <= 0.70; the 260K baseline is above it.
 ## License
 
 MIT — see `LICENSE`. Dataset: TinyStories family, CDLA-Sharing-1.0 (attribution required).
+
+
+## Data note (era B)
+
+From 2026-03-14 the corpus is `karpathy/tinystories-gpt4-clean` (parquet, fixed row splits:
+rows 0-4,999 test, 5,000-9,999 reserved for Phase 2, 10,000-19,999 val, 20,000+ train).
+The older `roneneldan/TinyStories` reports stay in `reports/` on their own val set and are not
+comparable byte-for-byte; see `docs/data-migration.md` once both eras are measured.
