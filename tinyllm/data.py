@@ -1,12 +1,26 @@
-"""Data access: uint16 memmap splits and a document-aware window sampler (stub)."""
+"""Data access: parquet reader, memmap token splits, document-aware sampler, manifest check."""
 
 from __future__ import annotations
 
+import argparse
+import hashlib
+import json
 from pathlib import Path
 
 import numpy as np
 
 PAD_TOKEN_ID = 0  # see tinyllm/tokenizer.py: pad_id is -1 in sentencepiece; input pad uses 0
+
+
+def read_parquet_text(path: str | Path, column: str = "text"):
+    """Yield text values from a parquet file in batches (no full-file materialisation)."""
+    import pyarrow.parquet as pq
+
+    pf = pq.ParquetFile(path)
+    if column not in pf.schema_arrow.names:
+        raise ValueError(f"column {column!r} not in {pf.schema_arrow.names}")
+    for batch in pf.iter_batches(batch_size=65_536, columns=[column]):
+        yield from batch.column(0).to_pylist()
 
 
 class TokenizedSplit:
@@ -85,32 +99,65 @@ class DocumentSampler:
         return x, labels
 
 
-def write_uint16_tokens(
-    bin_path: str | Path,
-    offsets_path: str | Path,
-    chunks,
-    flush_tokens: int = 2_000_000,
-) -> tuple[int, int]:
-    """Write uint16 token chunks to `bin_path` and int64 document offsets to `offsets_path`.
+# --------------------------------------------------------------------------- manifest
 
-    `chunks` yields one uint16 array per document (BOS ... EOS). Returns (n_tokens, n_docs).
-    """
-    offsets = [0]
-    total = 0
-    pending: list[np.ndarray] = []
-    pending_len = 0
-    with open(bin_path, "wb") as f:
-        for arr in chunks:
-            arr = np.asarray(arr, dtype=np.uint16)
-            pending.append(arr)
-            pending_len += len(arr)
-            total += len(arr)
-            offsets.append(total)
-            if pending_len >= flush_tokens:
-                f.write(np.concatenate(pending).tobytes())
-                pending, pending_len = [], 0
-        if pending:
-            f.write(np.concatenate(pending).tobytes())
-    off_arr = np.asarray(offsets, dtype=np.int64)
-    np.save(offsets_path, off_arr)
-    return total, len(off_arr) - 1
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def verify_manifest(manifest_path: str | Path) -> int:
+    """Check every recorded sha256 of the data artifacts and print a summary."""
+    manifest_path = Path(manifest_path)
+    manifest = json.loads(manifest_path.read_text())
+    root = manifest_path.parent.parent
+    checks: list[tuple[str, str]] = []
+
+    ds = manifest["dataset"]
+    if ds.get("file"):
+        checks.append((ds["file"], ds["sha256"]))
+    for name, info in manifest["processed"].items():
+        checks.append((info["path"], info["sha256"]))
+    for name, tok in manifest["tokenizers"].items():
+        checks.append((tok["path"], tok["sha256"]))
+        for split in tok["splits"].values():
+            checks.append((split["bin"], split["sha256"]))
+            checks.append((split["offsets"], split["offsets_sha256"]))
+    for name, sha in manifest.get("scripts_sha256", {}).items():
+        checks.append((name, sha))
+
+    bad = []
+    for rel, expected in checks:
+        p = (root / rel) if not Path(rel).is_absolute() else Path(rel)
+        if not p.exists():
+            bad.append((rel, "missing"))
+            continue
+        got = _sha256(p)
+        if got != expected:
+            bad.append((rel, f"sha mismatch {got[:12]} != {expected[:12]}"))
+    if bad:
+        for rel, why in bad:
+            print(f"FAIL {rel}: {why}")
+        return 1
+    print(f"manifest OK: {len(checks)} files verified, schema {manifest.get('schema')}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Data utilities.")
+    sub = ap.add_subparsers(dest="cmd")
+    chk = sub.add_parser("check", help="verify data/manifest.json hashes")
+    chk.add_argument("manifest", nargs="?", default="data/manifest.json")
+    args = ap.parse_args(argv)
+    if args.cmd == "check":
+        return verify_manifest(args.manifest)
+    ap.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

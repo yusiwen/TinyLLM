@@ -15,7 +15,6 @@ Row splits (fixed): 0-4,999 test | 5,000-9,999 RESERVED (Phase 2, never material
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import sys
 from pathlib import Path
@@ -26,6 +25,7 @@ if str(ROOT) not in sys.path:
 
 import numpy as np  # noqa: E402
 
+from tinyllm.data import read_parquet_text, verify_manifest  # noqa: E402
 from tinyllm.tokenizer import BOS_ID, EOS_ID, Tokenizer, sha256_file  # noqa: E402
 
 DATASET_ID = "karpathy/tinystories-gpt4-clean"
@@ -42,55 +42,6 @@ SCRIPT_NAMES = (
     "tinyllm/data.py",
     "tinyllm/tokenizer.py",
 )
-
-
-
-def read_parquet_text(path, column="text"):
-    """Yield text values from a parquet file in batches (no full-file materialisation)."""
-    import pyarrow.parquet as pq
-
-    pf = pq.ParquetFile(path)
-    if column not in pf.schema_arrow.names:
-        raise ValueError(f"column {column!r} not in {pf.schema_arrow.names}")
-    for batch in pf.iter_batches(batch_size=65_536, columns=[column]):
-        yield from batch.column(0).to_pylist()
-
-
-def verify_manifest(manifest_path):
-    """Check every recorded sha256 of the data artifacts and print a summary."""
-    manifest_path = Path(manifest_path)
-    manifest = json.loads(manifest_path.read_text())
-    root = manifest_path.parent.parent
-    checks = []
-    ds = manifest["dataset"]
-    if ds.get("file"):
-        checks.append((ds["file"], ds["sha256"]))
-    for info in manifest["processed"].values():
-        checks.append((info["path"], info["sha256"]))
-        if info.get("jsonl"):
-            checks.append((info["jsonl"], info["jsonl_sha256"]))
-    for tok in manifest.get("tokenizers", {}).values():
-        checks.append((tok["path"], tok["sha256"]))
-        for split in tok["splits"].values():
-            checks.append((split["bin"], split["sha256"]))
-            checks.append((split["offsets"], split["offsets_sha256"]))
-    for name, sha in manifest.get("scripts_sha256", {}).items():
-        checks.append((name, sha))
-    bad = []
-    for rel, expected in checks:
-        p = Path(rel) if Path(rel).is_absolute() else root / rel
-        if not p.exists():
-            bad.append((rel, "missing"))
-            continue
-        got = hashlib.sha256(p.read_bytes()).hexdigest()
-        if got != expected:
-            bad.append((rel, f"sha mismatch {got[:12]} != {expected[:12]}"))
-    if bad:
-        for rel, why in bad:
-            print(f"FAIL {rel}: {why}")
-        return 1
-    print(f"manifest OK: {len(checks)} files verified, schema {manifest.get('schema')}")
-    return 0
 
 
 def _sha(path: Path) -> str:

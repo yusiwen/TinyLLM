@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from tinyllm.data import PAD_TOKEN_ID, DocumentSampler, TokenizedSplit
+from tinyllm.data import PAD_TOKEN_ID, DocumentSampler, TokenizedSplit, read_parquet_text
 
 
 def _make_split(tmp_path, docs: list[list[int]]) -> TokenizedSplit:
@@ -72,3 +72,12 @@ def test_sampler_tokens_per_step_is_fixed(tmp_path):
         x, _ = s.next_batch()
         total += x.size
     assert total == 5 * 2 * 4
+
+
+def test_read_parquet_text(tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    p = tmp_path / "t.parquet"
+    pq.write_table(pa.table({"text": ["a story", "another story"]}), p)
+    assert list(read_parquet_text(p)) == ["a story", "another story"]
