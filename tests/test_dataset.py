@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from tinyllm.data import verify_manifest
+
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "data" / "manifest.json"
 
@@ -55,3 +57,21 @@ def test_split_sizes_and_token_density():
     assert s["test"]["tokens"] == 1443529
     for split in ("train", "val", "test"):
         assert abs(s[split]["tokens_per_byte"] - s[split]["tokens"] / s[split]["bytes"]) < 1e-12
+
+
+def test_manifest_hashes_verify():
+    if not MANIFEST.exists():
+        pytest.skip("data/manifest.json not built yet")
+    assert verify_manifest(MANIFEST) == 0
+
+
+def test_tok2048_manifest_block():
+    if not MANIFEST.exists():
+        pytest.skip("data/manifest.json not built yet")
+    t = json.loads(MANIFEST.read_text())["tokenizers"]["tok2048"]
+    assert t["byte_fallback"] is True and t["byte_pieces"] == 256
+    assert t["vocab_size"] == 2048
+    assert t["checks"]["arbitrary_text"] == {"roundtrip_equal": True, "unk": 0}
+    v = t["checks"]["val_1000"]
+    assert v["unk"] == 0 and v["roundtrip_equal"] is True
+    assert abs(t["splits"]["val"]["tokens_per_byte"] - 0.2718918351758224) < 1e-12

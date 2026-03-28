@@ -51,11 +51,82 @@
       "jsonl_sha256": "e160b9e6884122741783ecd5b572559c6e009c41b857d7fd417e7cefa025e72b"
     }
   },
-  "tokenizers": {},
+  "tokenizers": {
+    "tok2048": {
+      "path": "data/tok2048.model",
+      "sha256": "4ad6d9b8840976e9fcb9a5a0087c4a5ef47ee0cdb475d0cc7944f51753289c7c",
+      "vocab_size": 2048,
+      "byte_fallback": true,
+      "byte_pieces": 256,
+      "checks": {
+        "name": "tok2048",
+        "path": "data/tok2048.model",
+        "vocab_size": 2048,
+        "byte_fallback": true,
+        "byte_pieces": 256,
+        "sha256": "4ad6d9b8840976e9fcb9a5a0087c4a5ef47ee0cdb475d0cc7944f51753289c7c",
+        "max_piece_id": 2047,
+        "sample": {
+          "path": "data/processed/tok_sample_1234.txt",
+          "bytes": 209802895,
+          "seed": 1234
+        },
+        "val_1000": {
+          "stories": 1000,
+          "unk": 0,
+          "roundtrip_equal": true,
+          "tokens_per_byte": 0.27250189355452514
+        },
+        "test_1000": {
+          "stories": 1000,
+          "unk": 0,
+          "roundtrip_equal": true,
+          "tokens_per_byte": 0.2721908989738135
+        },
+        "arbitrary_text": {
+          "roundtrip_equal": true,
+          "unk": 0
+        },
+        "all_ids_below_vocab": true
+      },
+      "splits": {
+        "train": {
+          "rows": 2712634,
+          "tokens": 592119157,
+          "bytes": 2177189749,
+          "tokens_per_byte": 0.27196488375529276,
+          "bin": "data/tokenized/tok2048/train.bin",
+          "sha256": "84219165e25d004a7202bba04115fedcbfd3f7fc19c9c1427a0d6da3debb6f8e",
+          "offsets": "data/tokenized/tok2048/train.offsets.npy",
+          "offsets_sha256": "2c63bcbd7676b3cff2a0dcd59f88cfff50323f2694be767a334c65701edca706"
+        },
+        "val": {
+          "rows": 10000,
+          "tokens": 2184469,
+          "bytes": 8034331,
+          "tokens_per_byte": 0.2718918351758224,
+          "bin": "data/tokenized/tok2048/val.bin",
+          "sha256": "e4ffe807b1fbbde7e4f189be5acb803bfda16e2a2a4a23800c9bcff52561b0a5",
+          "offsets": "data/tokenized/tok2048/val.offsets.npy",
+          "offsets_sha256": "106c7337710b350d36ebab7edc373348d7938c6be3c8b9d8ac0d1c545d060a63"
+        },
+        "test": {
+          "rows": 5000,
+          "tokens": 1100097,
+          "bytes": 4041951,
+          "tokens_per_byte": 0.27216980116780237,
+          "bin": "data/tokenized/tok2048/test.bin",
+          "sha256": "5d22dcdeeb15b57e899612432fe0dff8940c9f48175f73db5c311bebed27b345",
+          "offsets": "data/tokenized/tok2048/test.offsets.npy",
+          "offsets_sha256": "f1dac9965861c7d02019289728a6b06bfd1c08be41aa8ef9446ba508aaa053fa"
+        }
+      }
+    }
+  },
   "scripts_sha256": {
-    "scripts/prep_corpus.py": "0e0f44b8e4fc3577480f0f50b749e2b7c984f46162a3cbe022918521e5e988ab",
-    "scripts/make_tokenizer.py": "581d2366f22615e826256f37b5804acdeac913b26cf4c907e3d60adf75d1d87e",
-    "tinyllm/data.py": "c9e121742787620d61ebe75ec8c63889b563d2c10a199101e8a58f3afcc78add",
+    "scripts/prep_corpus.py": "d0dcf0b69bd986eeb8bf6c49bdb534ffaef1a4f6604d28ace468f88e387c2150",
+    "scripts/make_tokenizer.py": "ac676183cbe43a8f679b1be77bf86960a8f4dd43102785a4877a0cdbf9d8712f",
+    "tinyllm/data.py": "4f857c02b97486f716df4fa7441af4734ed9b34bec6ee6b9bc598c10161426f2",
     "tinyllm/tokenizer.py": "7e3734bb25365360ddbfe20a0afdf7b63c0285d91a672b4000b08b48232aaa9d"
   }
 }
