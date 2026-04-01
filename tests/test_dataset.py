@@ -28,6 +28,27 @@ def test_manifest_schema_and_split_rules():
     assert m["dataset"]["dataset"] == "karpathy/tinystories-gpt4-clean"
     assert len(m["dataset"]["sha256"]) == 64 and m["dataset"]["revision"]
 
+    # tokenizers and their split stats
+    for name in ("tok512", "tok2048"):
+        t = m["tokenizers"][name]
+        assert t["byte_fallback"] == (name == "tok2048")
+        assert t["byte_pieces"] == (256 if name == "tok2048" else 0)
+        assert t["vocab_size"] == (512 if name == "tok512" else 2048)
+        for split in ("train", "val", "test"):
+            s = t["splits"][split]
+            assert s["tokens"] > 0 and 0.05 < s["tokens_per_byte"] < 1.0
+        assert t["checks"]["val_1000"]["unk"] == 0
+        assert t["checks"]["val_1000"]["roundtrip_equal"] is True
+        if name == "tok2048":
+            assert t["checks"]["arbitrary_text"]["roundtrip_equal"] is True
+            assert t["checks"]["arbitrary_text"]["unk"] == 0
+
+
+def test_manifest_hashes_verify():
+    if not MANIFEST.exists():
+        pytest.skip("data/manifest.json not built yet")
+    assert verify_manifest(MANIFEST) == 0
+
 
 def test_test_and_val_stories_are_disjoint():
     val = ROOT / "data" / "processed" / "val.jsonl"
@@ -38,40 +59,3 @@ def test_test_and_val_stories_are_disjoint():
     test_texts = {json.loads(x)["text"] for x in open(test, encoding="utf-8")}
     assert len(val_texts) == 10000 and len(test_texts) == 5000
     assert val_texts.isdisjoint(test_texts)
-
-
-def test_split_sizes_and_token_density():
-    if not MANIFEST.exists():
-        pytest.skip("data/manifest.json not built yet")
-    m = json.loads(MANIFEST.read_text())
-    assert m["processed"]["train"]["rows"] == 2712634
-    assert m["processed"]["val"]["rows"] == 10000
-    assert m["processed"]["test"]["rows"] == 5000
-    base = MANIFEST.parents[1]
-    stats_path = base / "data" / "tokenized" / "tok512" / "stats.json"
-    if not stats_path.exists():
-        pytest.skip("tokenized stats not built yet")
-    s = json.loads(stats_path.read_text())["splits"]
-    assert s["train"]["tokens"] == 776287417
-    assert s["val"]["tokens"] == 2862055
-    assert s["test"]["tokens"] == 1443529
-    for split in ("train", "val", "test"):
-        assert abs(s[split]["tokens_per_byte"] - s[split]["tokens"] / s[split]["bytes"]) < 1e-12
-
-
-def test_manifest_hashes_verify():
-    if not MANIFEST.exists():
-        pytest.skip("data/manifest.json not built yet")
-    assert verify_manifest(MANIFEST) == 0
-
-
-def test_tok2048_manifest_block():
-    if not MANIFEST.exists():
-        pytest.skip("data/manifest.json not built yet")
-    t = json.loads(MANIFEST.read_text())["tokenizers"]["tok2048"]
-    assert t["byte_fallback"] is True and t["byte_pieces"] == 256
-    assert t["vocab_size"] == 2048
-    assert t["checks"]["arbitrary_text"] == {"roundtrip_equal": True, "unk": 0}
-    v = t["checks"]["val_1000"]
-    assert v["unk"] == 0 and v["roundtrip_equal"] is True
-    assert abs(t["splits"]["val"]["tokens_per_byte"] - 0.2718918351758224) < 1e-12

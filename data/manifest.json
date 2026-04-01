@@ -52,6 +52,76 @@
     }
   },
   "tokenizers": {
+    "tok512": {
+      "path": "data/tok512.model",
+      "sha256": "bfb02e0d607b12266726a334501500a009870694ff4b813aafc95e99a3cdda5e",
+      "vocab_size": 512,
+      "byte_fallback": false,
+      "byte_pieces": 0,
+      "checks": {
+        "name": "tok512",
+        "path": "data/tok512.model",
+        "vocab_size": 512,
+        "byte_fallback": false,
+        "byte_pieces": 0,
+        "sha256": "bfb02e0d607b12266726a334501500a009870694ff4b813aafc95e99a3cdda5e",
+        "max_piece_id": 511,
+        "sample": {
+          "path": "data/processed/tok_sample_1234.txt",
+          "bytes": 209802895,
+          "seed": 1234
+        },
+        "val_1000": {
+          "stories": 1000,
+          "unk": 0,
+          "roundtrip_equal": true,
+          "tokens_per_byte": 0.3575400417505681
+        },
+        "test_1000": {
+          "stories": 1000,
+          "unk": 0,
+          "roundtrip_equal": true,
+          "tokens_per_byte": 0.3580339520785042
+        },
+        "arbitrary_text": {
+          "roundtrip_equal": false,
+          "unk": 2
+        },
+        "all_ids_below_vocab": true
+      },
+      "splits": {
+        "train": {
+          "rows": 2712634,
+          "tokens": 776287417,
+          "bytes": 2177189749,
+          "tokens_per_byte": 0.35655478230896265,
+          "bin": "data/tokenized/tok512/train.bin",
+          "sha256": "87637245b93326e52948a5db6d3b36d767ff87e998007aa5a7797fc1b16e2250",
+          "offsets": "data/tokenized/tok512/train.offsets.npy",
+          "offsets_sha256": "c09572044dd8032094199217df440481a82cf843bcb92c6bc290f00894d51c9e"
+        },
+        "val": {
+          "rows": 10000,
+          "tokens": 2862055,
+          "bytes": 8034331,
+          "tokens_per_byte": 0.35622816635261856,
+          "bin": "data/tokenized/tok512/val.bin",
+          "sha256": "443a86c126d907dcdefa93cf0150e416b225ced4ca2630a19e4331f3b332996e",
+          "offsets": "data/tokenized/tok512/val.offsets.npy",
+          "offsets_sha256": "47c5ad930bb5812cef67398d6d3ae4902d2a71c58d2555cbd9649ea808593b36"
+        },
+        "test": {
+          "rows": 5000,
+          "tokens": 1443529,
+          "bytes": 4041951,
+          "tokens_per_byte": 0.35713668968277945,
+          "bin": "data/tokenized/tok512/test.bin",
+          "sha256": "b0aa851ce5509e4ea67e43558c1b8998af744e183dd719700ad1fb0d96870f27",
+          "offsets": "data/tokenized/tok512/test.offsets.npy",
+          "offsets_sha256": "192d85b7258c6b72f7ee2bdd792d75c203fe5d5468fb5a018ff1cee2fc745bcd"
+        }
+      }
+    },
     "tok2048": {
       "path": "data/tok2048.model",
       "sha256": "4ad6d9b8840976e9fcb9a5a0087c4a5ef47ee0cdb475d0cc7944f51753289c7c",
