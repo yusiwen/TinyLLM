@@ -49,6 +49,7 @@ class TrainConfig:
     grad_clip: float = 1.0
     eval_interval: int = 5000
     log_interval: int = 50
+    grad_accum: int = 1
     seed: int = 1234
 
 
@@ -84,6 +85,8 @@ class Config:
             raise ValueError(f"block_size {t.block_size} > max_seq_len {m.max_seq_len}")
         if t.batch_size < 1 or t.iters < 1:
             raise ValueError("batch_size and iters must be positive")
+        if t.grad_accum < 1:
+            raise ValueError("grad_accum must be >= 1")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import random
 import time
 from pathlib import Path
@@ -165,18 +166,23 @@ def train_steps(
     eval_fn=None,
     log_path: str | Path | None = None,
 ) -> dict:
-    """Run `steps` optimisation steps on synthetic tokens or a DocumentSampler."""
+    """Run `steps` optimizer steps on synthetic tokens or a DocumentSampler.
+
+    Each optimizer step consumes `train.grad_accum` micro-batches and scales each micro loss by
+    1 / grad_accum before backward. `tokens` counts every micro-batch token. eval_fn(step) ->
+    metrics dict is called at `train.eval_interval` and at the final step. Logs one JSON line per
+    log_interval (plus validation metrics when evaluated).
+    """
     t = cfg.train
     dtype, use_scaler = autocast_policy(device)
     scaler = torch.amp.GradScaler("cuda", enabled=use_scaler) if device.type == "cuda" else None
     model.train()
-    optimizer.zero_grad(set_to_none=True)
-
     loss_val = float("nan")
     first_loss = None
     grad_norm = 0.0
     last_val: dict | None = None
     eval_every = max(1, t.eval_interval)
+    tokens_per_step = t.batch_size * t.block_size * t.grad_accum
     log_f = open(log_path, "a", encoding="utf-8") if log_path else None
     t_start = time.perf_counter()
     n_params = sum(p.numel() for p in model.parameters())
@@ -185,41 +191,56 @@ def train_steps(
             lr = lr_at(step, t.lr, t.warmup_iters, t.iters, t.min_lr_ratio)
             for group in optimizer.param_groups:
                 group["lr"] = lr
-            if synthetic:
-                idx = synthetic_batch(
-                    t.batch_size, t.block_size, cfg.model.vocab_size, t.seed, step, device
-                )
-                labels = idx
-            else:
-                if sampler is None:
-                    raise ValueError("real-data training needs a DocumentSampler")
-                x_np, lab_np = sampler.next_batch()
-                idx = torch.from_numpy(x_np).to(device)
-                labels = torch.from_numpy(lab_np).to(device)
-            with torch.autocast(device_type=device.type, dtype=dtype, enabled=dtype is not None):
-                _, loss, _ = model(idx, labels=labels)
+            optimizer.zero_grad(set_to_none=True)
+            loss_sum = 0.0
+            micro_done = 0
+            for micro in range(t.grad_accum):
+                micro_step = step * t.grad_accum + micro
+                if synthetic:
+                    idx = synthetic_batch(
+                        t.batch_size, t.block_size, cfg.model.vocab_size, t.seed, micro_step, device
+                    )
+                    labels = idx
+                else:
+                    if sampler is None:
+                        raise ValueError("real-data training needs a DocumentSampler")
+                    x_np, lab_np = sampler.next_batch()
+                    idx = torch.from_numpy(x_np).to(device)
+                    labels = torch.from_numpy(lab_np).to(device)
+                with torch.autocast(
+                    device_type=device.type, dtype=dtype, enabled=dtype is not None
+                ):
+                    _, loss, _ = model(idx, labels=labels)
+                scaled = loss / t.grad_accum
+                if scaler is not None and scaler.is_enabled():
+                    scaler.scale(scaled).backward()
+                else:
+                    scaled.backward()
+                loss_sum += float(loss.detach())
+                micro_done += 1
             if scaler is not None and scaler.is_enabled():
-                scaler.scale(loss).backward()
                 scaler.unscale_(optimizer)
                 grad_norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), t.grad_clip))
                 scaler.step(optimizer)
                 scaler.update()
             else:
-                loss.backward()
                 grad_norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), t.grad_clip))
                 optimizer.step()
-            optimizer.zero_grad(set_to_none=True)
-            loss_val = float(loss.detach())
+            loss_val = loss_sum / micro_done
             if first_loss is None:
                 first_loss = loss_val
+            if not math.isfinite(loss_val):
+                raise FloatingPointError(f"non-finite loss at step {step}: {loss_val}")
             row = {
                 "step": step,
-                "tokens": (step + 1) * t.batch_size * t.block_size,
+                "tokens": (step + 1) * tokens_per_step,
                 "lr": lr,
                 "loss": loss_val,
                 "grad_norm": grad_norm,
             }
-            if eval_fn is not None and ((step + 1) % eval_every == 0 or step == steps - 1):
+            if eval_fn is not None and (
+                (step + 1) % eval_every == 0 or step == steps - 1
+            ):
                 last_val = eval_fn(step)
                 if last_val:
                     row["val_loss"] = last_val.get("loss")
@@ -229,7 +250,7 @@ def train_steps(
                 step == 0 or (step + 1) % t.log_interval == 0 or step == steps - 1
             ):
                 elapsed = max(time.perf_counter() - t_start, 1e-9)
-                tok_total = (step + 1) * t.batch_size * t.block_size
+                tok_total = (step + 1) * tokens_per_step
                 row["tok_per_s"] = tok_total / elapsed
                 row["tflops"] = 6.0 * n_params * tok_total / elapsed / 1e12
                 row["peak_mem_gb"] = (
@@ -247,10 +268,9 @@ def train_steps(
         "first_loss": first_loss,
         "final_loss": loss_val,
         "grad_norm": grad_norm,
-        "tokens": steps * t.batch_size * t.block_size,
+        "tokens": steps * tokens_per_step,
         "last_val": last_val,
     }
-
 
 # --------------------------------------------------------------------------- CLI
 
