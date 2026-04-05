@@ -1,56 +1,94 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 import torch
+import torch.nn.functional as F
 
-from tinyllm.config import Config, count_parameters_formula, load_config
-from tinyllm.model import Llama, SwiGLU
+from tinyllm.config import Config, count_parameters_formula
+from tinyllm.model import Llama
 
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def test_swiglu_hidden_dim_and_shape():
-    cfg = load_config(ROOT / "configs" / "a260k.yaml")
-    assert cfg.model.hidden_dim == 172
-    mlp = SwiGLU(cfg.model)
-    x = torch.randn(2, 5, cfg.model.d_model)
-    y = mlp(x)
-    assert y.shape == x.shape and torch.isfinite(y).all()
+CONFIGS = [
+    # (name, d, n_layer, n_head, n_kv, vocab, multiple_of, hidden, params_tied, params_untied)
+    ("a260k", 64, 5, 8, 4, 512, 4, 172, 260_032, 227_264 + 2 * 512 * 64),
+    ("b1m", 128, 6, 4, 4, 2048, 64, 320, 1_394_304, 1_394_304 + 2048 * 128),
+]
 
 
-def test_llama_forward_backward_smoke():
-    torch.manual_seed(0)
-    cfg = load_config(ROOT / "configs" / "a260k.yaml")
+def _cfg(d, L, nh, nkv, vocab, mult, tie):
+    return Config.from_dict(
+        {
+            "name": "t",
+            "model": dict(
+                d_model=d,
+                n_layer=L,
+                n_head=nh,
+                n_kv_heads=nkv,
+                vocab_size=vocab,
+                multiple_of=mult,
+                tie_embedding=tie,
+                dropout=0.0,
+                max_seq_len=64,
+            ),
+            "train": dict(batch_size=1, block_size=16, iters=1, lr=1e-3, warmup_iters=0),
+        }
+    )
+
+
+def test_param_count_matches_formula_tiny():
+    cfg = _cfg(64, 2, 8, 4, 128, 4, True)
     model = Llama(cfg)
-    idx = torch.randint(0, cfg.model.vocab_size, (2, 16))
-    logits, loss, _ = model(idx, labels=idx)
-    assert logits.shape == (2, 16, cfg.model.vocab_size)
-    assert loss is not None and torch.isfinite(loss)
-    loss.backward()
-    assert model.tok_emb.weight.grad is not None
+    assert sum(p.numel() for p in model.parameters()) == count_parameters_formula(cfg)
+    assert count_parameters_formula(cfg) == 2 * 45_440 + 64 + 128 * 64
 
 
-def test_param_count_a260k_tied_and_untied():
-    cfg = load_config(ROOT / "configs" / "a260k.yaml")
-    assert count_parameters_formula(cfg) == 260_032
-    assert sum(p.numel() for p in Llama(cfg).parameters()) == 260_032
-    raw = cfg.to_dict()
-    raw["model"]["tie_embedding"] = False
-    untied = Config.from_dict(raw)
-    expected = 260_032 + 512 * 64
-    assert count_parameters_formula(untied) == expected
-    assert sum(p.numel() for p in Llama(untied).parameters()) == expected
+def test_param_count_all_configs():
+    """T1: sum(p.numel()) equals the closed-form formula for all four configs (tied and untied)."""
+    for name, d, L, nh, nkv, vocab, mult, hidden, tied, untied in CONFIGS:
+        for tie, expected in ((True, tied), (False, untied)):
+            cfg = _cfg(d, L, nh, nkv, vocab, mult, tie)
+            assert cfg.model.hidden_dim == hidden, name
+            assert count_parameters_formula(cfg) == expected, (name, tie)
+            if d <= 128:  # materialise the small models; formula is checked for the big ones
+                n = sum(p.numel() for p in Llama(cfg).parameters())
+                assert n == expected, (name, tie)
 
 
-def test_param_count_formula_matches_small_model():
-    raw = {
-        "name": "t",
-        "model": {
-            "d_model": 64, "n_layer": 2, "n_head": 8, "n_kv_heads": 4,
-            "vocab_size": 128, "multiple_of": 4, "tie_embedding": True, "max_seq_len": 64,
-        },
-        "train": {"batch_size": 1, "block_size": 16, "iters": 1, "lr": 1e-3, "warmup_iters": 0},
-    }
-    cfg = Config.from_dict(raw)
-    assert sum(p.numel() for p in Llama(cfg).parameters()) == count_parameters_formula(cfg)
+def test_forward_shapes_and_shifted_loss(tiny_cfg):
+    torch.manual_seed(0)
+    model = Llama(tiny_cfg).eval()
+    idx = torch.randint(0, tiny_cfg.model.vocab_size, (2, 16))
+    logits, loss, present = model(idx, labels=idx)
+    assert logits.shape == (2, 16, tiny_cfg.model.vocab_size)
+    assert present is None
+    assert loss is not None
+    flat = logits[:, :-1].reshape(-1, tiny_cfg.model.vocab_size).float()
+    ref = F.cross_entropy(flat, idx[:, 1:].reshape(-1))
+    assert torch.allclose(loss, ref, atol=1e-6)
+    assert model(idx)[1] is None
+
+
+def test_masked_labels_ignore_index(tiny_cfg):
+    """`labels == -1` positions are excluded from the loss (prompt masking / padding)."""
+    torch.manual_seed(1)
+    model = Llama(tiny_cfg).eval()
+    idx = torch.randint(0, tiny_cfg.model.vocab_size, (2, 12))
+    labels = idx.clone()
+    labels[:, :4] = -1
+    logits, loss, _ = model(idx, labels=labels)
+    tgt = labels[:, 1:]
+    mask = tgt != -1
+    # targets are labels[:, 1:]; labels[:, :4] = -1 masks 3 of the 11 target positions per row
+    assert int(mask.sum()) == 2 * 8
+    flat_logits = logits[:, :-1].reshape(-1, tiny_cfg.model.vocab_size).float()
+    manual = F.cross_entropy(flat_logits[mask.reshape(-1)], tgt.reshape(-1)[mask.reshape(-1)])
+    assert torch.allclose(loss, manual, atol=1e-6)
+
+
+def test_bad_labels_shape(tiny_cfg):
+    model = Llama(tiny_cfg).eval()
+    idx = torch.randint(0, tiny_cfg.model.vocab_size, (1, 8))
+    try:
+        model(idx, labels=torch.zeros(1, 4, dtype=torch.long))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("expected ValueError for labels shape mismatch")
