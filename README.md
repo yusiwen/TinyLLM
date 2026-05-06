@@ -25,6 +25,18 @@ Reports: `reports/2024-05-25-a260k-baseline.md`, `reports/2024-07-20-a260k-2080t
 Turing run reproduces the bf16 Ampere baseline within 6.5e-5 bpb. The project gate for larger
 configs is val bpb <= 0.70; the 260K baseline is above it.
 
+## Results — gpt4-clean (era B)
+
+Same val bytes (8,034,331 B; 10,000 val stories), DGX Spark GB10, eager, bf16.
+
+| model | params | tokenizer | tokens/byte | val loss | val bpb |
+|---|---|---|---|---|---|
+| A-260K | 260,032 | tok512 | 0.356228 | 1.574107 | **0.808979** |
+| C-11M | 11,408,256 | tok2048 | 0.271892 | 1.112613 | **0.436430** |
+
+C-11M clears the val bpb <= 0.70 gate; raw token loss is not comparable across the two
+tokenizers. See `reports/2026-05-06-compare.md`.
+
 ## License
 
 MIT — see `LICENSE`. Dataset: TinyStories family, CDLA-Sharing-1.0 (attribution required).
