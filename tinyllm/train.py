@@ -138,6 +138,16 @@ def init_from_checkpoint(
     return model
 
 
+# --------------------------------------------------------------------------- compile
+
+
+def wrap_model_for_compile(model: torch.nn.Module, enabled: bool) -> torch.nn.Module:
+    """Optionally wrap the model with torch.compile; eager execution stays the default."""
+    if not enabled:
+        return model
+    return torch.compile(model)
+
+
 # --------------------------------------------------------------------------- training
 
 
@@ -289,6 +299,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--manifest-sha", default=None)
     ap.add_argument("--tokenizer-sha", default=None)
+    ap.add_argument(
+        "--compile", action="store_true", help="wrap the model with torch.compile (default: eager)"
+    )
     args = ap.parse_args(argv)
 
     cfg = load_config(args.config)
@@ -311,12 +324,15 @@ def main(argv: list[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     seed_everything(cfg.train.seed)
-    model = Llama(cfg).to(device)
+    base_model = Llama(cfg).to(device)
     if args.init_from:
         ckpt = load_checkpoint(args.init_from, map_location="cpu")
-        init_from_checkpoint(model, ckpt, expected_tokenizer_sha256=args.tokenizer_sha)
+        init_from_checkpoint(base_model, ckpt, expected_tokenizer_sha256=args.tokenizer_sha)
         print(f"INIT_FROM {args.init_from} step=0 (weights only)")
-    optimizer = build_optimizer(model, cfg)
+    optimizer = build_optimizer(base_model, cfg)
+    model = wrap_model_for_compile(base_model, args.compile)
+    if args.compile:
+        print("COMPILE on")
 
     sampler = None
     eval_fn = None
@@ -360,7 +376,7 @@ def main(argv: list[str] | None = None) -> int:
 
         def do_eval(step: int) -> dict:
             res = evaluate_tokens(
-                model,
+                base_model,
                 val_split,
                 block_size=cfg.train.block_size,
                 batch_size=64,
@@ -386,7 +402,7 @@ def main(argv: list[str] | None = None) -> int:
     ckpt_path = out_dir / "ckpt.pt"
     save_checkpoint(
         ckpt_path,
-        model,
+        base_model,
         optimizer,
         step=cfg.train.iters,
         cfg=cfg,
