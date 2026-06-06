@@ -124,6 +124,7 @@ def evaluate_tokens(
     ]
     return {
         "loss": loss,
+        "ppl": math.exp(min(loss, 50.0)) if math.isfinite(loss) else float("nan"),
         "n_targets": n_targets,
         "n_windows": n_windows,
         "bins": bins,
