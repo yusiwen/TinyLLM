@@ -40,13 +40,13 @@ def generate_samples(
         prompt_ids = [BOS_ID, *tokenizer.encode(prompt)]
         x = torch.tensor([prompt_ids], dtype=torch.long, device=device)
         row = {"prompt": prompt, "outputs": {}}
-        for name, temp, top_p in SAMPLE_DECODERS:
+        for j, (name, temp, top_p) in enumerate(SAMPLE_DECODERS):
             ids = model.generate(
                 x,
                 max_new_tokens=max_new_tokens,
                 temperature=temp,
                 top_p=top_p,
-                seed=seed + i,
+                seed=seed + 10 * i + j,
                 use_cache=True,
                 eos_id=EOS_ID,
             )
