@@ -191,6 +191,10 @@ def train_steps(
     first_loss = None
     grad_norm = 0.0
     last_val: dict | None = None
+    loss_all_sum = 0.0
+    loss_post_sum = 0.0
+    loss_post_n = 0
+    steps_done = 0
     eval_every = max(1, t.eval_interval)
     tokens_per_step = t.batch_size * t.block_size * t.grad_accum
     log_f = open(log_path, "a", encoding="utf-8") if log_path else None
@@ -239,6 +243,11 @@ def train_steps(
             loss_val = loss_sum / micro_done
             if first_loss is None:
                 first_loss = loss_val
+            loss_all_sum += loss_val
+            steps_done += 1
+            if step >= t.warmup_iters:
+                loss_post_sum += loss_val
+                loss_post_n += 1
             if not math.isfinite(loss_val):
                 raise FloatingPointError(f"non-finite loss at step {step}: {loss_val}")
             row = {
@@ -280,6 +289,9 @@ def train_steps(
         "grad_norm": grad_norm,
         "tokens": steps * tokens_per_step,
         "last_val": last_val,
+        "loss_mean": loss_all_sum / steps_done if steps_done else float("nan"),
+        "loss_excl_warmup": (loss_post_sum / loss_post_n) if loss_post_n else None,
+        "warmup_steps_excluded": min(steps, t.warmup_iters),
     }
 
 # --------------------------------------------------------------------------- CLI
@@ -412,6 +424,12 @@ def main(argv: list[str] | None = None) -> int:
     (out_dir / "config.yaml").write_text(Path(args.config).read_text())
     print(f"CONFIG_HASH {cfg.config_hash}")
     print(f"FINAL_LOSS {stats['final_loss']:.6f}")
+    if stats.get("loss_excl_warmup") is not None:
+        print(
+            f"LOSS_EXCL_WARMUP {stats['loss_excl_warmup']:.6f} "
+            f"(excluded {stats['warmup_steps_excluded']} warmup rows; "
+            f"mean all {stats['loss_mean']:.6f})"
+        )
     if stats.get("last_val"):
         print("VAL " + json.dumps(stats["last_val"]))
     return 0
