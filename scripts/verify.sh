@@ -13,7 +13,12 @@ echo "== 1. ruff =="
 "$RUFF" check tinyllm tests
 
 echo "== 2. pytest =="
-"$PY" -m pytest -q tests
+if [ -f data/processed/train.txt ]; then
+  "$PY" -m pytest -q tests
+else
+  echo "(data split not downloaded; skipping data-artifact hash test)"
+  "$PY" -m pytest -q tests -k "not test_manifest_hashes_verify"
+fi
 
 echo "== 3. determinism smoke (CPU, 20 steps, seed 0, twice) =="
 SMOKE=runs/_smoke
