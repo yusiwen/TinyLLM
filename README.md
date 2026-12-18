@@ -4,6 +4,8 @@ A small LLaMA-style language model trained from scratch: our own sentencepiece B
 a from-scratch PyTorch implementation (RMSNorm, RoPE, GQA, SwiGLU), and bits-per-byte (bpb)
 evaluation on TinyStories.
 
+![TinyLLM training and evaluation pipeline](assets/pipeline.svg)
+
 ## Quickstart
 
 ```bash
@@ -66,6 +68,8 @@ Same val bytes (8,034,331 B; 10,000 val stories), DGX Spark GB10, eager, bf16.
 
 C-11M clears the val bpb <= 0.70 gate; raw token loss is not comparable across tokenizers.
 See `reports/2026-05-06-compare.md` and `docs/data-migration.md`.
+
+![Era B validation and held-out test bpb](assets/bpb-comparison.svg)
 
 ## Limits
 

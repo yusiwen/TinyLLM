@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 360" role="img" aria-labelledby="title2 desc2">
+<title id="title2">TinyLLM training and evaluation pipeline</title>
+<desc id="desc2">Flow diagram: gpt4-clean row splits feed tokenizers tok512 and tok2048, then from-scratch LLaMA training for configs A/B/C/D, then fixed-window bpb evaluation and the verify.sh gate.</desc>
+<rect x="1" y="1" width="918" height="358" rx="14" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+<g font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<text x="30" y="36" font-size="18" font-weight="700" fill="#1f2328">TinyLLM — training &amp; evaluation pipeline</text>
+<text x="30" y="56" font-size="11.5" fill="#57606a">All numbers are produced by real runs; entry points are python -m tinyllm.train | evaluate | sample</text>
+<rect x="24" y="82" width="196" height="198" rx="10" fill="#eef6ff" stroke="#3b6ea5" stroke-width="1.6"/>
+<text x="38" y="108" font-size="14" font-weight="700" fill="#3b6ea5">1 · Data</text>
+<line x1="38" y1="120" x2="206" y2="120" stroke="#3b6ea5" stroke-width="0.8" opacity="0.35"/>
+<text x="38" y="143" font-size="11" fill="#1f2328">karpathy/tinystories-gpt4-clean</text>
+<text x="38" y="164" font-size="11" fill="#1f2328">parquet · 2,732,634 rows</text>
+<text x="38" y="185" font-size="11" fill="#1f2328">test      rows 0–4,999</text>
+<text x="38" y="206" font-size="11" fill="#1f2328">reserved  rows 5,000–9,999</text>
+<text x="38" y="227" font-size="11" fill="#1f2328">val       rows 10,000–19,999</text>
+<text x="38" y="248" font-size="11" fill="#1f2328">train     rows 20,000+</text>
+<rect x="248" y="82" width="206" height="198" rx="10" fill="#f2fbf4" stroke="#2f855a" stroke-width="1.6"/>
+<text x="262" y="108" font-size="14" font-weight="700" fill="#2f855a">2 · Tokenize</text>
+<line x1="262" y1="120" x2="440" y2="120" stroke="#2f855a" stroke-width="0.8" opacity="0.35"/>
+<text x="262" y="143" font-size="11" fill="#1f2328">sentencepiece BPE</text>
+<text x="262" y="164" font-size="11" fill="#1f2328">tok512  · vocab 512 (cfg A)</text>
+<text x="262" y="185" font-size="11" fill="#1f2328">tok2048 · vocab 2048 (B/C/D)</text>
+<text x="262" y="206" font-size="11" fill="#1f2328">byte_fallback for tok2048</text>
+<text x="262" y="227" font-size="11" fill="#1f2328">manifest schema 1 + sha256s</text>
+<text x="262" y="248" font-size="11" fill="#1f2328">uint16 token streams + offsets</text>
+<rect x="482" y="82" width="204" height="198" rx="10" fill="#fff8ec" stroke="#b7791f" stroke-width="1.6"/>
+<text x="496" y="108" font-size="14" font-weight="700" fill="#b7791f">3 · Train</text>
+<line x1="496" y1="120" x2="672" y2="120" stroke="#b7791f" stroke-width="0.8" opacity="0.35"/>
+<text x="496" y="143" font-size="11" fill="#1f2328">LLaMA decoder from scratch</text>
+<text x="496" y="164" font-size="11" fill="#1f2328">RMSNorm · RoPE · GQA · SwiGLU</text>
+<text x="496" y="185" font-size="11" fill="#1f2328">A 260K · B 1.4M · C 11M · D 26M</text>
+<text x="496" y="206" font-size="11" fill="#1f2328">bf16 autocast · AdamW</text>
+<text x="496" y="227" font-size="11" fill="#1f2328">warmup + cosine · grad clip</text>
+<text x="496" y="248" font-size="11" fill="#1f2328">optional torch.compile</text>
+<rect x="714" y="82" width="182" height="198" rx="10" fill="#f7f1ff" stroke="#6b46c1" stroke-width="1.6"/>
+<text x="728" y="108" font-size="14" font-weight="700" fill="#6b46c1">4 · Evaluate</text>
+<line x1="728" y1="120" x2="882" y2="120" stroke="#6b46c1" stroke-width="0.8" opacity="0.35"/>
+<text x="728" y="143" font-size="11" fill="#1f2328">512-token doc windows</text>
+<text x="728" y="164" font-size="11" fill="#1f2328">masked CE (fp32)</text>
+<text x="728" y="185" font-size="11" fill="#1f2328">bpb = loss/ln2 × tok/byte</text>
+<text x="728" y="206" font-size="11" fill="#1f2328">per-position bins 1–512</text>
+<text x="728" y="227" font-size="11" fill="#1f2328">val + one-shot test</text>
+<text x="728" y="248" font-size="11" fill="#1f2328">sample &amp; memorization probe</text>
+<line x1="220" y1="181" x2="240" y2="181" stroke="#57606a" stroke-width="2"/><path d="M 236 176 L 248 181 L 236 186 Z" fill="#57606a"/>
+<line x1="454" y1="181" x2="474" y2="181" stroke="#57606a" stroke-width="2"/><path d="M 470 176 L 482 181 L 470 186 Z" fill="#57606a"/>
+<line x1="686" y1="181" x2="706" y2="181" stroke="#57606a" stroke-width="2"/><path d="M 702 176 L 714 181 L 702 186 Z" fill="#57606a"/>
+<rect x="24" y="299" width="872" height="38" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+<text x="38" y="317" font-size="11.5" font-weight="700" fill="#1f2328">Gate (./scripts/verify.sh):</text>
+<text x="202" y="317" font-size="11" fill="#1f2328">ruff · pytest · 20-step CPU determinism smoke — clean clone: 62 passed, 4 skipped, VERIFY OK</text>
+<text x="38" y="331" font-size="10.5" fill="#57606a">v0.1 headline: C-11M val bpb 0.436430 ≤ 0.70 gate · held-out test bpb 0.440552 (rows 0–4,999 scored once)</text>
+</g></svg>
