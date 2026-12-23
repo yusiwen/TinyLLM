@@ -198,7 +198,7 @@
     "scripts/make_tokenizer.py": "ac676183cbe43a8f679b1be77bf86960a8f4dd43102785a4877a0cdbf9d8712f",
     "tinyllm/data.py": "4f857c02b97486f716df4fa7441af4734ed9b34bec6ee6b9bc598c10161426f2",
     "tinyllm/tokenizer.py": "7e3734bb25365360ddbfe20a0afdf7b63c0285d91a672b4000b08b48232aaa9d",
-    "scripts/build_sft_data.py": "0893ade409017590d16309a709fe95b6cfb2158eebe6f146e1be82f42f7ed552"
+    "scripts/build_sft_data.py": "0f05cc65cc4aeed6212daf46abce5b6f5b03b5108d9548957f14d6dd41b80f5f"
   },
   "sft": {
     "template_version": 1,
@@ -237,6 +237,55 @@
       "prompt_too_short": 0,
       "unk": 0,
       "duplicate": 0
+    },
+    "variants": {
+      "100k": {
+        "tag": "100k",
+        "seed": 1234,
+        "block_size": 512,
+        "template_version": 1,
+        "builder_sha256": "0f05cc65cc4aeed6212daf46abce5b6f5b03b5108d9548957f14d6dd41b80f5f",
+        "train": {
+          "file": "data/processed/sft_train_100k.jsonl",
+          "sha256": "c1edaee545459b850e9b7af73202e8311e8e44c0c6d9300746fcb74c8f0b13cb",
+          "pairs": 100000,
+          "scored_tokens": 20447738,
+          "rows": [
+            20000,
+            2732634
+          ],
+          "candidates_read": 320000
+        },
+        "dev": {
+          "file": "data/processed/sft_dev_100k.jsonl",
+          "sha256": "2fdca169e0838456c327a046b1078aa1fcab0591bbba806f236e67262b4a3ce5",
+          "pairs": 1000,
+          "scored_tokens": 204703,
+          "rows": [
+            20000,
+            2732634
+          ],
+          "note": "carved from the training rows (seed+1); tuning only, never trained on"
+        },
+        "heldout": {
+          "file": "data/processed/sft_heldout_100k.jsonl",
+          "sha256": "f3460f24c5c52751c78f484668e6aa2c60c768cdc3229a6c597e451ba5a4c067",
+          "pairs": 4812,
+          "scored_tokens": 981825,
+          "rows": [
+            5000,
+            10000
+          ]
+        },
+        "dropped": {
+          "non_ascii": 0,
+          "too_short": 0,
+          "too_long": 3571,
+          "prompt_too_short": 0,
+          "unk": 0,
+          "duplicate": 0
+        }
+      }
     }
   }
 }

@@ -13,6 +13,7 @@ from tinyllm.sft import (
     TEMPLATE,
     TEMPLATE_VERSION,
     SFTDataset,
+    _resolve_entry,
     epoch_batches,
     make_example,
     template_sha256,
@@ -155,3 +156,38 @@ def test_sft_manifest_block(repo_root):
         assert len(rows) == info["pairs"]
         lo, hi = info["rows"]
         assert all(lo <= r < hi for r in rows)
+    for tag, var in (sft.get("variants") or {}).items():
+        assert var["template_version"] == TEMPLATE_VERSION, tag
+        for part in ("train", "dev", "heldout"):
+            info = var.get(part)
+            if not info:
+                continue
+            path = repo_root / info["file"]
+            assert hashlib.sha256(path.read_bytes()).hexdigest() == info["sha256"]
+            rows = [json.loads(line)["row"] for line in open(path, encoding="utf-8")]
+            assert len(rows) == info["pairs"]
+            lo, hi = info["rows"]
+            assert all(lo <= r < hi for r in rows)
+
+
+def test_resolve_entry_variants():
+    from pathlib import Path
+
+    manifest = {
+        "sft": {
+            "train": {"file": "data/processed/sft_train.jsonl"},
+            "heldout": {"file": "data/processed/sft_heldout.jsonl"},
+            "variants": {
+                "100k": {
+                    "train": {"file": "data/processed/sft_train_100k.jsonl"},
+                    "dev": {"file": "data/processed/sft_dev_100k.jsonl"},
+                    "heldout": {"file": "data/processed/sft_heldout_100k.jsonl"},
+                }
+            },
+        }
+    }
+    for name in ("sft_train.jsonl", "sft_train_100k.jsonl", "sft_dev_100k.jsonl",
+                 "sft_heldout_100k.jsonl"):
+        entry = _resolve_entry(manifest, Path(f"data/processed/{name}"))
+        assert entry is not None and entry["file"].endswith(name)
+    assert _resolve_entry(manifest, Path("data/processed/nope.jsonl")) is None

@@ -165,6 +165,7 @@ def cmd_build(args) -> int:
     }
     seen_story_hashes: set[str] = set()
     kept: list[tuple[dict, int]] = []
+    want = args.pairs + args.dev_pairs
     for row in candidates:
         text = train_texts.get(row)
         if text is None:
@@ -181,11 +182,22 @@ def cmd_build(args) -> int:
             continue
         seen_story_hashes.add(h)
         kept.append((pair, len(r_ids)))
-        if len(kept) >= args.pairs:
+        if len(kept) >= want:
             break
+    if len(kept) < want:
+        raise SystemExit(f"only {len(kept)} pairs available, wanted {want}: raise --candidates")
 
-    train_pairs = [p for p, _ in kept]
-    train_scored = sum(n for _, n in kept)
+    dev_pairs: list[tuple[dict, int]] = []
+    train_kept = kept
+    if args.dev_pairs > 0:
+        rng_dev = random.Random(args.seed + 1)
+        dev_idx = set(rng_dev.sample(range(len(kept)), args.dev_pairs))
+        dev_pairs = [k for i, k in enumerate(kept) if i in dev_idx]
+        train_kept = [k for i, k in enumerate(kept) if i not in dev_idx]
+
+    train_pairs = [p for p, _ in train_kept]
+    train_scored = sum(n for _, n in train_kept)
+    dev_scored = sum(n for _, n in dev_pairs)
 
     heldout: list[tuple[dict, int]] = []
     for row in range(lo, hi):
@@ -199,48 +211,87 @@ def cmd_build(args) -> int:
     heldout_pairs = [p for p, _ in heldout]
     heldout_scored = sum(n for _, n in heldout)
 
-    train_path = out_dir / "sft_train.jsonl"
-    heldout_path = out_dir / "sft_heldout.jsonl"
-    for path, rows in ((train_path, train_pairs), (heldout_path, heldout_pairs)):
+    suffix = f"_{args.tag}" if args.tag else ""
+    train_path = out_dir / f"sft_train{suffix}.jsonl"
+    heldout_path = out_dir / f"sft_heldout{suffix}.jsonl"
+    dev_path = out_dir / f"sft_dev{suffix}.jsonl"
+    outputs = [(train_path, train_pairs), (heldout_path, heldout_pairs)]
+    if dev_pairs:
+        outputs.append((dev_path, [p for p, _ in dev_pairs]))
+    for path, rows in outputs:
         with open(path, "w", encoding="utf-8") as f:
             for pair in rows:
                 f.write(json.dumps(pair, ensure_ascii=False) + "\n")
 
     builder = Path(__file__).resolve()
-    manifest["sft"] = {
-        "template_version": TEMPLATE_VERSION,
-        "template": TEMPLATE,
-        "template_sha256": template_sha256(),
-        "builder": str(builder.relative_to(ROOT)),
-        "builder_sha256": sha256_file(builder),
-        "seed": args.seed,
-        "block_size": args.block_size,
-        "min_response_tokens": MIN_RESPONSE_TOKENS,
-        "train": {
-            "file": str(train_path.relative_to(ROOT)),
-            "sha256": sha256_file(train_path),
-            "pairs": len(train_pairs),
-            "scored_tokens": train_scored,
-            "rows": [TRAIN_START, total_rows],
-            "candidates_read": args.candidates,
-        },
-        "heldout": {
-            "file": str(heldout_path.relative_to(ROOT)),
-            "sha256": sha256_file(heldout_path),
-            "pairs": len(heldout_pairs),
-            "scored_tokens": heldout_scored,
-            "rows": [lo, hi],
-        },
-        "dropped": dropped,
+    train_entry = {
+        "file": str(train_path.relative_to(ROOT)),
+        "sha256": sha256_file(train_path),
+        "pairs": len(train_pairs),
+        "scored_tokens": train_scored,
+        "rows": [TRAIN_START, total_rows],
+        "candidates_read": args.candidates,
     }
+    heldout_entry = {
+        "file": str(heldout_path.relative_to(ROOT)),
+        "sha256": sha256_file(heldout_path),
+        "pairs": len(heldout_pairs),
+        "scored_tokens": heldout_scored,
+        "rows": [lo, hi],
+    }
+    dev_entry = None
+    if dev_pairs:
+        dev_entry = {
+            "file": str(dev_path.relative_to(ROOT)),
+            "sha256": sha256_file(dev_path),
+            "pairs": len(dev_pairs),
+            "scored_tokens": dev_scored,
+            "rows": [TRAIN_START, total_rows],
+            "note": "carved from the training rows (seed+1); tuning only, never trained on",
+        }
+    builder_sha = sha256_file(builder)
+    if args.tag:
+        sft = manifest.setdefault("sft", {})
+        variants = sft.setdefault("variants", {})
+        variants[args.tag] = {
+            "tag": args.tag,
+            "seed": args.seed,
+            "block_size": args.block_size,
+            "template_version": TEMPLATE_VERSION,
+            "builder_sha256": builder_sha,
+            "train": train_entry,
+            "dev": dev_entry,
+            "heldout": heldout_entry,
+            "dropped": dropped,
+        }
+        entry_for_out = variants[args.tag]
+    else:
+        manifest["sft"] = {
+            "template_version": TEMPLATE_VERSION,
+            "template": TEMPLATE,
+            "template_sha256": template_sha256(),
+            "builder": str(builder.relative_to(ROOT)),
+            "builder_sha256": builder_sha,
+            "seed": args.seed,
+            "block_size": args.block_size,
+            "min_response_tokens": MIN_RESPONSE_TOKENS,
+            "train": train_entry,
+            "dev": dev_entry,
+            "heldout": heldout_entry,
+            "dropped": dropped,
+        }
+        entry_for_out = manifest["sft"]
+    if manifest.get("sft", {}).get("variants") is not None:
+        pass  # tag path already set above
     scripts = manifest.setdefault("scripts_sha256", {})
-    scripts[str(builder.relative_to(ROOT))] = manifest["sft"]["builder_sha256"]
+    scripts[str(builder.relative_to(ROOT))] = builder_sha
     (data_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
     if not args.quiet:
-        print(json.dumps(manifest["sft"], indent=2))
+        print(json.dumps(entry_for_out, indent=2))
     print(
-        f"sft data: train {len(train_pairs)} pairs ({train_scored} scored tokens), "
+        f"sft data [{args.tag or 'base'}]: train {len(train_pairs)} pairs "
+        f"({train_scored} scored tokens), dev {len(dev_pairs)} pairs, "
         f"heldout {len(heldout_pairs)} pairs ({heldout_scored} scored tokens), "
         f"dropped {sum(dropped.values())}"
     )
@@ -281,6 +332,25 @@ def cmd_check(args) -> int:
         bad.append("train rows do not start at 20,000")
     if tuple(sft["heldout"]["rows"]) != RESERVED_ROWS:
         bad.append("heldout rows are not the reserved split")
+    for tag, var in (sft.get("variants") or {}).items():
+        if var.get("template_version") != TEMPLATE_VERSION:
+            bad.append(f"variant {tag}: template_version mismatch")
+        for part in ("train", "dev", "heldout"):
+            info = var.get(part)
+            if not info:
+                continue
+            path = ROOT / info["file"]
+            if not path.exists():
+                bad.append(f"variant {tag} {part}: {info['file']} missing")
+                continue
+            if sha256_file(path) != info["sha256"]:
+                bad.append(f"variant {tag} {part}: sha mismatch")
+            lo2, hi2 = info["rows"]
+            for line in open(path, encoding="utf-8"):
+                row = json.loads(line)["row"]
+                if not (lo2 <= row < hi2):
+                    bad.append(f"variant {tag} {part}: row {row} outside [{lo2}, {hi2})")
+                    break
     if bad:
         for b in bad:
             print(f"FAIL: {b}", file=sys.stderr)
@@ -302,9 +372,13 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--quiet", action="store_true")
         if name == "build":
             p.add_argument("--pairs", type=int, default=DEFAULT_PAIRS)
+            p.add_argument("--dev-pairs", type=int, default=0,
+                           help="carve this many training pairs into a dev file (for tuning)")
             p.add_argument("--seed", type=int, default=DEFAULT_SEED)
             p.add_argument("--block-size", type=int, default=BLOCK_SIZE)
             p.add_argument("--candidates", type=int, default=CANDIDATES)
+            p.add_argument("--tag", default="",
+                           help="write tagged files (sft_train_<tag>.jsonl) and a manifest variant")
             p.set_defaults(func=cmd_build)
         else:
             p.set_defaults(func=cmd_check)

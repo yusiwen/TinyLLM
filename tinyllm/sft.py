@@ -368,28 +368,30 @@ def write_report(path: str | Path, header: dict, metrics: dict) -> None:
         f"- steps: {metrics['steps']}",
         f"- first / final loss: {metrics['first_loss']:.4f} / {metrics['final_loss']:.4f}",
         f"- mean loss: {metrics['loss_mean']:.4f}",
-        "",
-        "## Held-out pairs (reserved rows 5,000–9,999)",
-        "",
-        "| metric | value |",
-        "|---|---|",
-        f"| held-out loss (nats/token, response only) | {metrics['heldout']['loss']:.4f} |",
-        f"| held-out ppl | {metrics['heldout']['ppl']:.2f} |",
-        f"| scored targets / pairs | {metrics['heldout']['n_targets']} / "
-        f"{metrics['heldout']['n_pairs']} |",
     ]
-    if "reduction_vs_base_pct" in metrics["heldout"]:
-        lines.append(
-            f"| reduction vs base | {metrics['heldout']['reduction_vs_base_pct']:.1f}% |"
+
+    def pair_table(title: str, key: str, m: dict) -> None:
+        lines.extend([
+            "", f"## {title}", "", "| metric | value |", "|---|---|",
+            f"| {key} loss (nats/token, response only) | {m['loss']:.4f} |",
+            f"| {key} ppl | {m['ppl']:.2f} |",
+            f"| scored targets / pairs | {m['n_targets']} / {m['n_pairs']} |",
+        ])
+        if "reduction_vs_base_pct" in m:
+            lines.append(f"| reduction vs base | {m['reduction_vs_base_pct']:.1f}% |")
+
+    if metrics.get("dev"):
+        pair_table(metrics.get("dev_title", "Dev pairs (carved from train rows)"), "dev",
+                   metrics["dev"])
+    if metrics.get("heldout"):
+        pair_table(
+            metrics.get("heldout_title", "Held-out pairs (reserved rows 5,000–9,999)"),
+            "held-out", metrics["heldout"],
         )
-    if "val" in metrics:
+    if metrics.get("val"):
         val = metrics["val"]
         lines += [
-            "",
-            "## Forgetting (story val split)",
-            "",
-            "| metric | value |",
-            "|---|---|",
+            "", "## Forgetting (story val split)", "", "| metric | value |", "|---|---|",
             f"| val loss (nats/token) | {val['loss']:.4f} |",
             f"| val ppl | {val['ppl']:.2f} |",
             f"| val bpb | {val['bpb']:.6f} |",
@@ -417,8 +419,31 @@ def load_sft_config(path: str | Path) -> tuple[Config, dict]:
     return cfg, dict(raw.get("sft") or {})
 
 
+def _resolve_entry(manifest: dict, path: Path) -> dict | None:
+    """Look up a recorded file entry (base `sft` block or one of its `variants`)."""
+    sft = manifest.get("sft") or {}
+    entries = []
+    for part in ("train", "dev", "heldout"):
+        if sft.get(part):
+            entries.append(sft[part])
+    for var in (sft.get("variants") or {}).values():
+        for part in ("train", "dev", "heldout"):
+            if var.get(part):
+                entries.append(var[part])
+    target = str(path)
+    for entry in entries:
+        if entry.get("file") == target:
+            return entry
+    return None
+
+
+def _load_pairs(path: Path) -> list[dict]:
+    return [json.loads(line) for line in open(path, encoding="utf-8") if line.strip()]
+
+
 def main(argv: list[str] | None = None) -> int:
     from tinyllm.evaluate import add_bpb, evaluate_tokens, split_meta_from_manifest
+    from tinyllm.tokenizer import sha256_file
     from tinyllm.train import (
         build_optimizer,
         init_from_checkpoint,
@@ -435,15 +460,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--init-from", default=None, help="override sft.init_from")
     ap.add_argument("--lambda", dest="lambda_mix", type=float, default=None)
     ap.add_argument("--epochs", type=int, default=None)
+    ap.add_argument("--lr", type=float, default=None, help="override train.lr")
     ap.add_argument("--checklist", default=None, help="path to sft-checklist.yaml")
     ap.add_argument("--max-steps", type=int, default=None, help="debug: stop early")
     ap.add_argument(
         "--eval-only", action="store_true",
-        help="evaluate --init-from on the held-out pairs and exit",
+        help="evaluate --init-from on --eval-file (default: the held-out pairs) and exit",
     )
+    ap.add_argument("--eval-file", default=None, help="pair file for --eval-only")
     ap.add_argument("--base-heldout-loss", type=float, default=None,
                     help="base model held-out pair loss (for the reduction line)")
+    ap.add_argument("--no-heldout", action="store_true",
+                    help="skip the final held-out evaluation (dev-only sweep runs)")
     ap.add_argument("--no-samples", action="store_true", help="skip samples.md")
+    ap.add_argument("--no-val", action="store_true", help="skip the story-val re-check")
     ap.add_argument("--report", default=None, help="report path (default: OUT_DIR/report.md)")
     args = ap.parse_args(argv)
 
@@ -452,16 +482,32 @@ def main(argv: list[str] | None = None) -> int:
         sft_cfg["lambda_mix"] = args.lambda_mix
     if args.epochs is not None:
         sft_cfg["epochs"] = args.epochs
+    if args.lr is not None:
+        from dataclasses import replace
+
+        cfg = replace(cfg, train=replace(cfg.train, lr=args.lr))
+        cfg.validate()
     data_dir = Path(args.data_dir)
-    manifest = json.loads((data_dir / "manifest.json").read_text(encoding="utf-8"))
+    manifest_path = data_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     sft_block = manifest.get("sft")
     if not sft_block:
         raise SystemExit("manifest has no sft block: run scripts/build_sft_data.py first")
     tok = Tokenizer.load(data_dir / "tok2048.model")
+
     train_file = Path(sft_cfg["train_file"])
     heldout_file = Path(sft_cfg["heldout_file"])
-    if not train_file.exists() or not heldout_file.exists():
-        raise SystemExit("SFT jsonl missing: run scripts/build_sft_data.py first")
+    dev_file = Path(sft_cfg["dev_file"]) if sft_cfg.get("dev_file") else None
+    for f in (train_file, heldout_file, *([dev_file] if dev_file else [])):
+        if not f.exists():
+            raise SystemExit(f"{f} missing: run scripts/build_sft_data.py first")
+    train_meta = _resolve_entry(manifest, train_file)
+    if train_meta is None:
+        raise SystemExit(f"{train_file} is not recorded in the manifest sft block/variants")
+    for f, meta in ((train_file, train_meta),
+                    (heldout_file, _resolve_entry(manifest, heldout_file))):
+        if meta and sha256_file(f) != meta["sha256"]:
+            raise SystemExit(f"{f}: sha256 differs from the manifest record")
 
     device = args.device
     if device == "auto":
@@ -471,10 +517,8 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = Path(args.out_dir) if args.out_dir else Path("runs") / cfg.name
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    from tinyllm.tokenizer import sha256_file
-
     tok_sha = sha256_file(data_dir / "tok2048.model")
-    manifest_sha = hashlib.sha256((data_dir / "manifest.json").read_bytes()).hexdigest()
+    manifest_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
     model = Llama(cfg).to(device)
     init_path = args.init_from or sft_cfg.get("init_from")
     init_sha = None
@@ -484,24 +528,33 @@ def main(argv: list[str] | None = None) -> int:
         init_sha = sha256_file(init_path)
         print(f"INIT_FROM {init_path} step=0 (weights only)")
 
-    heldout = [
-        json.loads(line) for line in open(heldout_file, encoding="utf-8") if line.strip()
-    ]
     val_split = TokenizedSplit(
         data_dir / "tokenized" / "tok2048" / "val.bin",
         data_dir / "tokenized" / "tok2048" / "val.offsets.npy",
     )
-    if args.eval_only:
-        res = evaluate_pairs(
-            model, tok, heldout, block_size=cfg.train.block_size,
-            batch_size=int(sft_cfg.get("eval_batch_size", 64)), device=device,
-        )
+
+    def _val_bpb() -> dict:
         vres = evaluate_tokens(
             model, val_split, block_size=cfg.train.block_size, batch_size=64, device=device
         )
-        vmeta = split_meta_from_manifest(data_dir / "manifest.json", cfg.model.vocab_size, "val")
+        vmeta = split_meta_from_manifest(manifest_path, cfg.model.vocab_size, "val")
         vres = add_bpb(vres, vmeta["tokens"], vmeta["bytes"])
-        print(json.dumps({"heldout": res, "val": {k: vres[k] for k in ("loss", "ppl", "bpb")}}))
+        baseline_bpb = float(sft_cfg.get("baseline_val_bpb", 0.436430))
+        return {
+            "loss": vres["loss"], "ppl": vres["ppl"], "bpb": vres["bpb"],
+            "delta_bpb": vres["bpb"] - baseline_bpb,
+        }
+
+    if args.eval_only:
+        ef = Path(args.eval_file) if args.eval_file else heldout_file
+        res = evaluate_pairs(
+            model, tok, _load_pairs(ef), block_size=cfg.train.block_size,
+            batch_size=int(sft_cfg.get("eval_batch_size", 64)), device=device,
+        )
+        out = {"file": str(ef), "pairs": res}
+        if not args.no_val:
+            out["val"] = {k: _val_bpb()[k] for k in ("loss", "ppl", "bpb")}
+        print(json.dumps(out))
         return 0
 
     optimizer = build_optimizer(model, cfg)
@@ -519,10 +572,12 @@ def main(argv: list[str] | None = None) -> int:
             base_seed=cfg.train.seed,
             pad_id=PAD_TOKEN_ID,
         )
+    dev_pairs = _load_pairs(dev_file) if dev_file else None
+    eval_pairs = dev_pairs if dev_pairs is not None else _load_pairs(heldout_file)
 
     def do_eval(step: int) -> dict:
         res = evaluate_pairs(
-            model, tok, heldout, block_size=cfg.train.block_size,
+            model, tok, eval_pairs, block_size=cfg.train.block_size,
             batch_size=int(sft_cfg.get("eval_batch_size", 64)), device=device,
         )
         res["step"] = step
@@ -547,25 +602,24 @@ def main(argv: list[str] | None = None) -> int:
         "first_loss": stats["first_loss"],
         "final_loss": stats["final_loss"],
         "loss_mean": stats["loss_mean"],
-        "heldout": stats.get("last_val") or {},
     }
-    if args.base_heldout_loss and metrics["heldout"]:
-        base = float(args.base_heldout_loss)
-        metrics["heldout"]["reduction_vs_base_pct"] = 100.0 * (
-            1.0 - metrics["heldout"]["loss"] / base
-        )
-    val_res = evaluate_tokens(
-        model, val_split, block_size=cfg.train.block_size, batch_size=64, device=device
-    )
-    val_meta = split_meta_from_manifest(data_dir / "manifest.json", cfg.model.vocab_size, "val")
-    val_res = add_bpb(val_res, val_meta["tokens"], val_meta["bytes"])
-    baseline = float(sft_cfg.get("baseline_val_bpb", 0.436430))
-    metrics["val"] = {
-        "loss": val_res["loss"],
-        "ppl": val_res["ppl"],
-        "bpb": val_res["bpb"],
-        "delta_bpb": val_res["bpb"] - baseline,
-    }
+    if dev_pairs is not None and stats.get("last_val"):
+        metrics["dev"] = dict(stats["last_val"])
+    if not args.no_heldout:
+        if dev_pairs is None:
+            held = dict(stats.get("last_val") or {})
+        else:
+            held = evaluate_pairs(
+                model, tok, _load_pairs(heldout_file), block_size=cfg.train.block_size,
+                batch_size=int(sft_cfg.get("eval_batch_size", 64)), device=device,
+            )
+        if args.base_heldout_loss and held:
+            held["reduction_vs_base_pct"] = 100.0 * (
+                1.0 - held["loss"] / float(args.base_heldout_loss)
+            )
+        metrics["heldout"] = held
+    if not args.no_val:
+        metrics["val"] = _val_bpb()
     if args.checklist:
         rows = run_checklist(model, tok, load_checklist(args.checklist), device=device)
         metrics["checklist"] = rows
@@ -603,11 +657,13 @@ def main(argv: list[str] | None = None) -> int:
         "template_version": sft_block.get("template_version"),
         "template_sha256": sft_block.get("template_sha256"),
         "train_file": str(train_file),
-        "train_file_sha256": sft_block["train"]["sha256"],
+        "train_file_sha256": train_meta["sha256"],
+        "pairs": train_meta["pairs"],
+        "scored_tokens": train_meta["scored_tokens"],
+        "dev_file": str(dev_file) if dev_file else None,
         "heldout_file": str(heldout_file),
-        "heldout_file_sha256": sft_block["heldout"]["sha256"],
-        "pairs": sft_block["train"]["pairs"],
-        "scored_tokens": sft_block["train"]["scored_tokens"],
+        "heldout_file_sha256": (sft_cfg.get("heldout_file_sha256")
+                                or (_resolve_entry(manifest, heldout_file) or {}).get("sha256")),
         "lambda_mix": lam,
         "epochs": sft_cfg.get("epochs"),
         "lr": cfg.train.lr,
@@ -621,9 +677,16 @@ def main(argv: list[str] | None = None) -> int:
     write_report(report_path, header, metrics)
     print(f"CONFIG_HASH {cfg.config_hash}")
     print(f"SFT_FINAL_LOSS {stats['final_loss']:.6f}")
-    if metrics["heldout"]:
-        print(f"HELDOUT_LOSS {metrics['heldout']['loss']:.6f} ppl {metrics['heldout']['ppl']:.4f}")
-    print(f"VAL_BPB {val_res['bpb']:.6f} DELTA_FORGET {metrics['val']['delta_bpb']:+.6f}")
+    if metrics.get("dev"):
+        print(f"DEV_LOSS {metrics['dev']['loss']:.6f} ppl {metrics['dev']['ppl']:.4f}")
+    if metrics.get("heldout"):
+        print(f"HELDOUT_LOSS {metrics['heldout']['loss']:.6f} "
+              f"ppl {metrics['heldout']['ppl']:.4f}")
+    if metrics.get("val"):
+        print(
+            f"VAL_BPB {metrics['val']['bpb']:.6f} "
+            f"DELTA_FORGET {metrics['val']['delta_bpb']:+.6f}"
+        )
     return 0
 
 
