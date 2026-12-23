@@ -197,6 +197,46 @@
     "scripts/prep_corpus.py": "d0dcf0b69bd986eeb8bf6c49bdb534ffaef1a4f6604d28ace468f88e387c2150",
     "scripts/make_tokenizer.py": "ac676183cbe43a8f679b1be77bf86960a8f4dd43102785a4877a0cdbf9d8712f",
     "tinyllm/data.py": "4f857c02b97486f716df4fa7441af4734ed9b34bec6ee6b9bc598c10161426f2",
-    "tinyllm/tokenizer.py": "7e3734bb25365360ddbfe20a0afdf7b63c0285d91a672b4000b08b48232aaa9d"
+    "tinyllm/tokenizer.py": "7e3734bb25365360ddbfe20a0afdf7b63c0285d91a672b4000b08b48232aaa9d",
+    "scripts/build_sft_data.py": "0893ade409017590d16309a709fe95b6cfb2158eebe6f146e1be82f42f7ed552"
+  },
+  "sft": {
+    "template_version": 1,
+    "template": "<s> User: {question} </s> <s> Assistant: {story} </s>",
+    "template_sha256": "82d82d55ca28651409a480ce5275ea16ec596fb1dc01a9a7fd06585a2b159ae9",
+    "builder": "scripts/build_sft_data.py",
+    "builder_sha256": "0893ade409017590d16309a709fe95b6cfb2158eebe6f146e1be82f42f7ed552",
+    "seed": 1234,
+    "block_size": 512,
+    "min_response_tokens": 64,
+    "train": {
+      "file": "data/processed/sft_train.jsonl",
+      "sha256": "6a9f4adb5ef0740e6386f9d8f83510578f241fb01f4bc990695f981b77faca1a",
+      "pairs": 20000,
+      "scored_tokens": 4078192,
+      "rows": [
+        20000,
+        2732634
+      ],
+      "candidates_read": 60000
+    },
+    "heldout": {
+      "file": "data/processed/sft_heldout.jsonl",
+      "sha256": "f3460f24c5c52751c78f484668e6aa2c60c768cdc3229a6c597e451ba5a4c067",
+      "pairs": 4812,
+      "scored_tokens": 981825,
+      "rows": [
+        5000,
+        10000
+      ]
+    },
+    "dropped": {
+      "non_ascii": 0,
+      "too_short": 0,
+      "too_long": 893,
+      "prompt_too_short": 0,
+      "unk": 0,
+      "duplicate": 0
+    }
   }
 }

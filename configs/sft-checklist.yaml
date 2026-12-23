@@ -1,0 +1,54 @@
+# Phase 2 format checklist (PLAN section 13.5): 12 fixed prompts in three groups of four.
+# Rule per item: generation starts right after the `Assistant:` role pieces (non-empty
+# output), ends with EOS inside the budget, and (when expect_any is set) mentions one of
+# the expected words. No LLM judge; the three-line rule lives in tinyllm/sft.py.
+version: 1
+items:
+  - id: f1
+    group: format
+    prompt: Write a short story about a little girl named Lily.
+    expect_any: []
+  - id: f2
+    group: format
+    prompt: Tell me a story about a little boy named Tim.
+    expect_any: []
+  - id: f3
+    group: format
+    prompt: Write a story about a small cat.
+    expect_any: []
+  - id: f4
+    group: format
+    prompt: Tell a short story about a big tree.
+    expect_any: []
+  - id: i1
+    group: instruction
+    prompt: Tell a short story about a girl named Sue and her toy.
+    expect_any: ["sue", "toy"]
+  - id: i2
+    group: instruction
+    prompt: Write a short story about a duck that lives in a bathroom.
+    expect_any: ["duck", "bathroom"]
+  - id: i3
+    group: instruction
+    prompt: Write a story that begins with: Once upon a time, there was a red ball.
+    expect_any: ["red ball", "ball"]
+  - id: i4
+    group: instruction
+    prompt: Tell me a story about a dog named Max that goes to the park.
+    expect_any: ["max", "park", "dog"]
+  - id: o1
+    group: off_distribution
+    prompt: What is the capital of France?
+    expect_any: []
+  - id: o2
+    group: off_distribution
+    prompt: Explain why the sky is blue.
+    expect_any: []
+  - id: o3
+    group: off_distribution
+    prompt: List three kinds of animals.
+    expect_any: []
+  - id: o4
+    group: off_distribution
+    prompt: Write Python code to add two numbers.
+    expect_any: []
