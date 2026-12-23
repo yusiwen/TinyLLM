@@ -446,10 +446,12 @@ def main(argv: list[str] | None = None) -> int:
     from tinyllm.tokenizer import sha256_file
     from tinyllm.train import (
         build_optimizer,
+        configure_device_fallbacks,
         init_from_checkpoint,
         load_checkpoint,
         save_checkpoint,
         seed_everything,
+        wrap_model_for_compile,
     )
 
     ap = argparse.ArgumentParser(description="Phase 2 SFT on C-11M (PLAN section 13).")
@@ -463,6 +465,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lr", type=float, default=None, help="override train.lr")
     ap.add_argument("--checklist", default=None, help="path to sft-checklist.yaml")
     ap.add_argument("--max-steps", type=int, default=None, help="debug: stop early")
+    ap.add_argument("--compile", action="store_true", help="wrap the model with torch.compile")
     ap.add_argument(
         "--eval-only", action="store_true",
         help="evaluate --init-from on --eval-file (default: the held-out pairs) and exit",
@@ -513,6 +516,7 @@ def main(argv: list[str] | None = None) -> int:
     if device == "auto":
         device = "cuda" if torch.cuda.is_available() else "cpu"
     device = torch.device(device)
+    print(f"SDPA_BACKEND {configure_device_fallbacks(device)}")
     seed_everything(cfg.train.seed)
     out_dir = Path(args.out_dir) if args.out_dir else Path("runs") / cfg.name
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -557,7 +561,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(out))
         return 0
 
-    optimizer = build_optimizer(model, cfg)
+    base_model = model
+    optimizer = build_optimizer(base_model, cfg)
+    model = wrap_model_for_compile(base_model, args.compile)
+    if args.compile:
+        print("COMPILE on")
     dataset = SFTDataset(train_file, tok, cfg.train.block_size)
     lam = float(sft_cfg.get("lambda_mix", 0.0))
     pretrain_sampler = None
@@ -592,7 +600,7 @@ def main(argv: list[str] | None = None) -> int:
     train_wall = time.perf_counter() - t_train
     ckpt_path = out_dir / "ckpt.pt"
     save_checkpoint(
-        ckpt_path, model, optimizer, step=stats["steps"], cfg=cfg,
+        ckpt_path, base_model, optimizer, step=stats["steps"], cfg=cfg,
         manifest_sha256=manifest_sha, tokenizer_sha256=tok_sha,
     )
     (out_dir / "config.yaml").write_text(Path(args.config).read_text(encoding="utf-8"))
@@ -670,6 +678,8 @@ def main(argv: list[str] | None = None) -> int:
         "warmup_iters": cfg.train.warmup_iters,
         "seed": cfg.train.seed,
         "base_heldout_loss": args.base_heldout_loss,
+        "baseline_val_bpb": float(sft_cfg.get("baseline_val_bpb", 0.436430)),
+        "compile": bool(args.compile),
         "train_wall_s": round(train_wall, 1),
         "mask_rule": "labels=-1 on prompt (incl. Assistant: role pieces); story+EOS scored",
     }
