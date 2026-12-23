@@ -73,15 +73,26 @@ See `reports/2026-05-06-compare.md` and `docs/data-migration.md`.
 
 ## Limits
 
-- Single seed, single small GPU class; no instruction tuning or chat alignment in v0.1.
+- Single seed, single small GPU class; v0.1 was pretraining only. v0.2 adds SFT on C-11M:
+  held-out pair loss 1.0638 vs 1.2469 for the base model (−14.7 %), story val bpb 0.442175
+  (+0.005745 forgetting), format checklist 12/12 (sample in `runs/2026-12-23-sft-c11m-l0/`).
 - bpb is only comparable across tokenizers within the same era/val bytes; never compare raw token loss.
 - TinyStories is highly templated: memorization probes match 22-35 token spans (expected for this scale).
 - gpt4-clean test rows 0-4,999 are a one-shot final check; rows 5,000-9,999 are reserved and untouched.
 
-## Roadmap
+## Phase 2 (v0.2.0) — SFT on C-11M
 
-- Phase 2 (future work, out of scope for v0.1): SFT on C-11M using template instruction pairs derived
-  from the corpus; the `runs/archive/c11m-v0.1.pt` checkpoint is the intended starting point.
+- Data: `scripts/build_sft_data.py` renders train rows 20,000+ into the one-turn template
+  (`<s> User: {question} </s> <s> Assistant: {story} </s>`) — 20,000 pairs / 4,078,192 scored
+  tokens — and reserved rows 5,000–9,999 into 4,812 held-out pairs; `data/manifest.json` carries
+  the `sft` block (template v1, hashes, counts).
+- Training: `python -m tinyllm.sft --config configs/sft-c11m.yaml --init-from
+  runs/archive/c11m-v0.1.pt --checklist configs/sft-checklist.yaml` (lr 1e-4, 2 epochs = 624
+  steps, prompt masked, story + EOS scored).
+- Runs & reports: `reports/2026-12-23-sft-c11m.md` (λ=0) and
+  `reports/2026-12-23-sft-c11m-lambda01.md` (λ=0.1): held-out pair loss 1.0638 / 1.0635 vs
+  1.2469 base; val bpb 0.442175 / 0.441115; checklist 12/12.
+- Not planned: preference learning / reward model / RL (no data, no spec).
 - Optional demo: `scripts/export_bin.py` + llama2.c `run.c` greedy generation.
 
 ## License

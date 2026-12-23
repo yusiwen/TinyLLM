@@ -9,6 +9,7 @@ import torch.nn.functional as F
 from tinyllm.model import Llama
 from tinyllm.sft import (
     evaluate_pairs,
+    load_checklist,
     make_example,
     sft_loss,
     train_sft,
@@ -177,3 +178,13 @@ def test_evaluate_pairs_scores_only_response():
     # cross-check: the mean is over scored targets only
     x, labels = make_example(tok, pairs[0]["question"], pairs[0]["story"], 32)
     assert int((labels != -1).sum()) > 0
+
+
+def test_checklist_yaml_loads(repo_root):
+    items = load_checklist(repo_root / "configs" / "sft-checklist.yaml")
+    assert len(items) == 12
+    groups: dict[str, int] = {}
+    for item in items:
+        groups[item["group"]] = groups.get(item["group"], 0) + 1
+    assert groups == {"format": 4, "instruction": 4, "off_distribution": 4}
+    assert all("prompt" in i and isinstance(i.get("expect_any"), list) for i in items)

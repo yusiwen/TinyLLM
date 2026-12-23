@@ -318,7 +318,7 @@ def run_checklist(
     items: list[dict],
     *,
     device: torch.device | str = "cpu",
-    max_new_tokens: int = 64,
+    max_new_tokens: int = 512,
 ) -> list[dict]:
     """Greedy-decode each checklist prompt and apply the three-line rule (PLAN 13.5)."""
     device = torch.device(device)
@@ -378,6 +378,10 @@ def write_report(path: str | Path, header: dict, metrics: dict) -> None:
         f"| scored targets / pairs | {metrics['heldout']['n_targets']} / "
         f"{metrics['heldout']['n_pairs']} |",
     ]
+    if "reduction_vs_base_pct" in metrics["heldout"]:
+        lines.append(
+            f"| reduction vs base | {metrics['heldout']['reduction_vs_base_pct']:.1f}% |"
+        )
     if "val" in metrics:
         val = metrics["val"]
         lines += [
@@ -433,6 +437,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--epochs", type=int, default=None)
     ap.add_argument("--checklist", default=None, help="path to sft-checklist.yaml")
     ap.add_argument("--max-steps", type=int, default=None, help="debug: stop early")
+    ap.add_argument(
+        "--eval-only", action="store_true",
+        help="evaluate --init-from on the held-out pairs and exit",
+    )
+    ap.add_argument("--base-heldout-loss", type=float, default=None,
+                    help="base model held-out pair loss (for the reduction line)")
+    ap.add_argument("--no-samples", action="store_true", help="skip samples.md")
+    ap.add_argument("--report", default=None, help="report path (default: OUT_DIR/report.md)")
     args = ap.parse_args(argv)
 
     cfg, sft_cfg = load_sft_config(args.config)
@@ -459,21 +471,41 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = Path(args.out_dir) if args.out_dir else Path("runs") / cfg.name
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    from tinyllm.tokenizer import sha256_file
+
+    tok_sha = sha256_file(data_dir / "tok2048.model")
+    manifest_sha = hashlib.sha256((data_dir / "manifest.json").read_bytes()).hexdigest()
     model = Llama(cfg).to(device)
     init_path = args.init_from or sft_cfg.get("init_from")
+    init_sha = None
     if init_path:
         ckpt = load_checkpoint(init_path, map_location="cpu")
-        from tinyllm.tokenizer import sha256_file
-
-        tok_sha = sha256_file(data_dir / "tok2048.model")
         init_from_checkpoint(model, ckpt, expected_tokenizer_sha256=tok_sha)
+        init_sha = sha256_file(init_path)
         print(f"INIT_FROM {init_path} step=0 (weights only)")
 
-    optimizer = build_optimizer(model, cfg)
-    dataset = SFTDataset(train_file, tok, cfg.train.block_size)
     heldout = [
         json.loads(line) for line in open(heldout_file, encoding="utf-8") if line.strip()
     ]
+    val_split = TokenizedSplit(
+        data_dir / "tokenized" / "tok2048" / "val.bin",
+        data_dir / "tokenized" / "tok2048" / "val.offsets.npy",
+    )
+    if args.eval_only:
+        res = evaluate_pairs(
+            model, tok, heldout, block_size=cfg.train.block_size,
+            batch_size=int(sft_cfg.get("eval_batch_size", 64)), device=device,
+        )
+        vres = evaluate_tokens(
+            model, val_split, block_size=cfg.train.block_size, batch_size=64, device=device
+        )
+        vmeta = split_meta_from_manifest(data_dir / "manifest.json", cfg.model.vocab_size, "val")
+        vres = add_bpb(vres, vmeta["tokens"], vmeta["bytes"])
+        print(json.dumps({"heldout": res, "val": {k: vres[k] for k in ("loss", "ppl", "bpb")}}))
+        return 0
+
+    optimizer = build_optimizer(model, cfg)
+    dataset = SFTDataset(train_file, tok, cfg.train.block_size)
     lam = float(sft_cfg.get("lambda_mix", 0.0))
     pretrain_sampler = None
     if lam > 0:
@@ -487,10 +519,6 @@ def main(argv: list[str] | None = None) -> int:
             base_seed=cfg.train.seed,
             pad_id=PAD_TOKEN_ID,
         )
-    val_split = TokenizedSplit(
-        data_dir / "tokenized" / "tok2048" / "val.bin",
-        data_dir / "tokenized" / "tok2048" / "val.offsets.npy",
-    )
 
     def do_eval(step: int) -> dict:
         res = evaluate_pairs(
@@ -500,16 +528,17 @@ def main(argv: list[str] | None = None) -> int:
         res["step"] = step
         return res
 
+    t_train = time.perf_counter()
     stats = train_sft(
         model, optimizer, cfg, sft_cfg, dataset, device,
         pretrain_sampler=pretrain_sampler, eval_fn=do_eval, log_path=out_dir / "log.jsonl",
         steps=args.max_steps,
     )
+    train_wall = time.perf_counter() - t_train
     ckpt_path = out_dir / "ckpt.pt"
     save_checkpoint(
         ckpt_path, model, optimizer, step=stats["steps"], cfg=cfg,
-        manifest_sha256=hashlib.sha256((data_dir / "manifest.json").read_bytes()).hexdigest(),
-        tokenizer_sha256=None,
+        manifest_sha256=manifest_sha, tokenizer_sha256=tok_sha,
     )
     (out_dir / "config.yaml").write_text(Path(args.config).read_text(encoding="utf-8"))
 
@@ -520,6 +549,11 @@ def main(argv: list[str] | None = None) -> int:
         "loss_mean": stats["loss_mean"],
         "heldout": stats.get("last_val") or {},
     }
+    if args.base_heldout_loss and metrics["heldout"]:
+        base = float(args.base_heldout_loss)
+        metrics["heldout"]["reduction_vs_base_pct"] = 100.0 * (
+            1.0 - metrics["heldout"]["loss"] / base
+        )
     val_res = evaluate_tokens(
         model, val_split, block_size=cfg.train.block_size, batch_size=64, device=device
     )
@@ -536,24 +570,55 @@ def main(argv: list[str] | None = None) -> int:
         rows = run_checklist(model, tok, load_checklist(args.checklist), device=device)
         metrics["checklist"] = rows
         print("CHECKLIST " + json.dumps(checklist_summary(rows)))
+    if not args.no_samples:
+        from tinyllm.sample import generate_samples, write_samples_md
+
+        samples = generate_samples(model, tok, device=device)
+        chat_q = "Write a short story about a little cat."
+        chat_pids = prompt_ids(tok, chat_q)
+        xq = torch.tensor([chat_pids], dtype=torch.long, device=device)
+        outs = {}
+        for name, temp, top_p in (("greedy", 0.0, None), ("sample_T1.0_topp0.9", 1.0, 0.9)):
+            ids = model.generate(
+                xq, max_new_tokens=128, temperature=temp, top_p=top_p, seed=9999,
+                use_cache=True, eos_id=EOS_ID,
+            )
+            outs[name] = tok.decode(ids[0].tolist())
+        samples.append({"prompt": f"User: {chat_q}", "outputs": outs})
+        write_samples_md(
+            out_dir / "samples.md",
+            {"config": args.config, "ckpt": str(ckpt_path), "lambda_mix": lam},
+            samples,
+        )
     header = {
         "name": cfg.name,
         "device": torch.cuda.get_device_name(0) if device.type == "cuda" else "cpu",
         "dtype": "bf16 autocast, fp32 loss" if device.type == "cuda" else "fp32 (cpu)",
         "torch": torch.__version__,
         "config_hash": cfg.config_hash,
+        "manifest_sha256": manifest_sha,
+        "tokenizer_sha256": tok_sha,
+        "init_from": str(init_path),
+        "init_ckpt_sha256": init_sha,
         "template_version": sft_block.get("template_version"),
         "template_sha256": sft_block.get("template_sha256"),
+        "train_file": str(train_file),
         "train_file_sha256": sft_block["train"]["sha256"],
+        "heldout_file": str(heldout_file),
+        "heldout_file_sha256": sft_block["heldout"]["sha256"],
         "pairs": sft_block["train"]["pairs"],
         "scored_tokens": sft_block["train"]["scored_tokens"],
         "lambda_mix": lam,
         "epochs": sft_cfg.get("epochs"),
+        "lr": cfg.train.lr,
         "warmup_iters": cfg.train.warmup_iters,
         "seed": cfg.train.seed,
+        "base_heldout_loss": args.base_heldout_loss,
+        "train_wall_s": round(train_wall, 1),
         "mask_rule": "labels=-1 on prompt (incl. Assistant: role pieces); story+EOS scored",
     }
-    write_report(out_dir / "report.md", header, metrics)
+    report_path = Path(args.report) if args.report else out_dir / "report.md"
+    write_report(report_path, header, metrics)
     print(f"CONFIG_HASH {cfg.config_hash}")
     print(f"SFT_FINAL_LOSS {stats['final_loss']:.6f}")
     if metrics["heldout"]:
