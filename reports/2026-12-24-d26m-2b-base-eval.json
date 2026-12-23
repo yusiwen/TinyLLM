@@ -1,0 +1,3 @@
+SDPA_BACKEND mem_efficient
+INIT_FROM runs/2026-12-24-d26m-2b/ckpt.pt step=0 (weights only)
+{"file": "data/processed/sft_heldout_100k.jsonl", "pairs": {"loss": 1.1184570904310849, "ppl": 3.0601290565898216, "n_targets": 981825, "n_pairs": 4812}}

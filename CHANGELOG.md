@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.3.0 — 2026-12-24
+
+### Features
+
+- Phase 2.1 (pre-registered as PLAN §14): finished the D-26M pretraining schedule and repeated
+  the fixed Phase-2 SFT recipe after each step.
+  - `configs/d26m-2b.yaml` (61,000 steps = 2B tokens, same D-26M schedule, 153k tok/s compiled).
+  - `configs/sft-d26m-1b-100k.yaml`, `configs/sft-d26m-2b-100k.yaml` (same 100k pairs, lr 1e-4,
+    2 epochs = 3,124 steps, seed 1234).
+- Reports added (earlier reports untouched):
+  `reports/2026-12-24-d26m-1b.md`, `reports/2026-12-24-d26m-1b-base-eval.json`,
+  `reports/2026-12-24-sft-d26m-1b-100k.md`, `reports/2026-12-24-d26m-2b.md`,
+  `reports/2026-12-24-d26m-2b-base-eval.json`, `reports/2026-12-24-sft-d26m-2b-100k.md`.
+
+### Results (GB10, bf16 autocast, fp32 loss, seed 1234)
+
+| run | val loss / bpb | base held-out | after SFT | vs C base 1.246891 | dev | val bpb after SFT (Δ own base) | checklist |
+|---|---|---|---|---|---|---|---|
+| D-26M 1B + SFT | 1.043035 / 0.409138 | 1.160908 | 0.998195 | −19.9 % | 0.968036 | 0.418362 (+0.009224) | 12/12 |
+| D-26M 2B + SFT | 0.984023 / 0.385990 | 1.118457 | **0.947252** | **−24.0 %** | 0.912017 | 0.397011 (+0.011021) | 12/12 |
+
+- The §13.5 held-out bar (≤ 0.997513, i.e. ≥ 20 % below the C-11M base) is met at D-26M 2B:
+  0.947252 (ppl 2.5786), −15.3 % against its own base 1.118457. Format/instruction checklist
+  12/12, Δ_forget +0.011021 ≤ +0.02. Pretrain walls 6,586.5 s (1B) and ~13,039 s (2B);
+  SFT walls 1,700.7 s and 1,700.0 s (`--compile`).
+- Reading: pretraining moves the floor (base held-out 1.246891 → 1.160908 → 1.118457); the SFT
+  recipe's own relative gain stays 14–15.6 % of each base. Still no preference learning / RL.
+
 ## v0.2.0 — 2026-12-23
 
 ### Features

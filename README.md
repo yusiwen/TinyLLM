@@ -73,9 +73,11 @@ See `reports/2026-05-06-compare.md` and `docs/data-migration.md`.
 
 ## Limits
 
-- Single seed, single small GPU class; v0.1 was pretraining only. v0.2 adds SFT on C-11M:
-  held-out pair loss 1.0638 vs 1.2469 for the base model (−14.7 %), story val bpb 0.442175
-  (+0.005745 forgetting), format checklist 12/12 (sample in `runs/2026-12-23-sft-c11m-l0/`).
+- Single seed, single small GPU class; v0.1 was pretraining only. v0.2 adds SFT on C-11M
+  (held-out pair loss 1.0638 vs 1.2469 base, −14.7 %); v0.3 completes D-26M's pretraining
+  (2B tokens) and repeats the same SFT recipe, reaching held-out pair loss 0.947252 — 24.0 %
+  below the C-11M base (the pre-registered bar) — story val bpb 0.397011 (+0.011021 vs its own
+  base), format checklist 12/12. Still no preference learning / RL; one seed.
 - bpb is only comparable across tokenizers within the same era/val bytes; never compare raw token loss.
 - TinyStories is highly templated: memorization probes match 22-35 token spans (expected for this scale).
 - gpt4-clean test rows 0-4,999 are a one-shot final check; rows 5,000-9,999 are reserved and untouched.
@@ -94,6 +96,17 @@ See `reports/2026-05-06-compare.md` and `docs/data-migration.md`.
   1.2469 base; val bpb 0.442175 / 0.441115; checklist 12/12.
 - Not planned: preference learning / reward model / RL (no data, no spec).
 - Optional demo: `scripts/export_bin.py` + llama2.c `run.c` greedy generation.
+
+## Phase 2.1 (v0.3.0) — D-26M 2B + the same SFT recipe (bar met)
+
+- Pre-registered in the plan repo (PLAN §14). Pretraining finished with the existing D-26M
+  schedule: 1B tokens (`configs/d26m.yaml`, val bpb 0.409138) then 2B tokens
+  (`configs/d26m-2b.yaml`, val bpb 0.385990), `--compile`, seed 1234.
+- Base held-out pair loss falls 1.246891 (C-11M) → 1.160908 (D-26M 1B) → 1.118457 (D-26M 2B).
+  SFT after each (same 100k pairs, lr 1e-4, 2 epochs, 3,124 steps):
+  0.998195 at 1B (−19.9 %), **0.947252 at 2B (−24.0 %)** — the §13.5 bar ≤ 0.997513 is met.
+- Reports: `reports/2026-12-24-d26m-1b.md`, `reports/2026-12-24-sft-d26m-1b-100k.md`,
+  `reports/2026-12-24-d26m-2b.md`, `reports/2026-12-24-sft-d26m-2b-100k.md`.
 
 ## License
 
