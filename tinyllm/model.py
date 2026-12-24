@@ -179,7 +179,10 @@ class Llama(nn.Module):
         labels: torch.Tensor | None = None,
         past_kv: list[tuple[torch.Tensor, torch.Tensor]] | None = None,
         use_cache: bool = False,
-    ) -> tuple[torch.Tensor, torch.Tensor | None, list[tuple[torch.Tensor, torch.Tensor]] | None]:
+        return_hidden: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor | None, list[tuple[torch.Tensor, torch.Tensor]] | None] \
+            | tuple[torch.Tensor, torch.Tensor | None,
+                    list[tuple[torch.Tensor, torch.Tensor]] | None, torch.Tensor]:
         b, t = idx.shape
         if past_kv is not None and t != 1:
             raise ValueError("with past_kv only a single new token (t == 1) is supported")
@@ -200,6 +203,7 @@ class Llama(nn.Module):
             if present is not None:
                 present.append(kv)
         x = self.norm_f(x)
+        hidden = x
         if self.lm_head is None:
             logits = F.linear(x, self.tok_emb.weight)
         else:
@@ -215,6 +219,8 @@ class Llama(nn.Module):
                 loss = cross_entropy(logits[:, :-1], labels[:, 1:])
             else:
                 loss = cross_entropy(logits[:, :0], labels[:, :0])
+        if return_hidden:
+            return logits, loss, present, hidden
         return logits, loss, present
 
     @torch.no_grad()

@@ -198,7 +198,10 @@
     "scripts/make_tokenizer.py": "ac676183cbe43a8f679b1be77bf86960a8f4dd43102785a4877a0cdbf9d8712f",
     "tinyllm/data.py": "4f857c02b97486f716df4fa7441af4734ed9b34bec6ee6b9bc598c10161426f2",
     "tinyllm/tokenizer.py": "7e3734bb25365360ddbfe20a0afdf7b63c0285d91a672b4000b08b48232aaa9d",
-    "scripts/build_sft_data.py": "0f05cc65cc4aeed6212daf46abce5b6f5b03b5108d9548957f14d6dd41b80f5f"
+    "scripts/build_sft_data.py": "0f05cc65cc4aeed6212daf46abce5b6f5b03b5108d9548957f14d6dd41b80f5f",
+    "scripts/build_pref_data.py": "5fe2625759416ce01c0b6f0f7babdec7491899037fdb2e8b9745527d029db985",
+    "scripts/build_rl_data.py": "0419dea837b5ff9de6319a04b9c939bfa6dcc17fc1feab0bffda979854fff5a1",
+    "tinyllm/verify.py": "cb5822f68dbb2a99ac0817292424ff7f60c4e5d091a908de85728e1d715a4b7d"
   },
   "sft": {
     "template_version": 1,
@@ -286,6 +289,200 @@
           "duplicate": 0
         }
       }
+    }
+  },
+  "pref": {
+    "version": 1,
+    "builder": "scripts/build_pref_data.py",
+    "builder_sha256": "5fe2625759416ce01c0b6f0f7babdec7491899037fdb2e8b9745527d029db985",
+    "seed": 1234,
+    "block_size": 512,
+    "template_version": 1,
+    "template_sha256": "82d82d55ca28651409a480ce5275ea16ec596fb1dc01a9a7fd06585a2b159ae9",
+    "families": [
+      "shuffle_sentences",
+      "swap_last_two",
+      "wrong_story",
+      "truncated"
+    ],
+    "family_mix_train": {
+      "shuffle_sentences": 10000,
+      "swap_last_two": 5000,
+      "wrong_story": 3000,
+      "truncated": 2000
+    },
+    "family_mix_dev": {
+      "shuffle_sentences": 500,
+      "swap_last_two": 250,
+      "wrong_story": 150,
+      "truncated": 100
+    },
+    "family_mix_heldout": {
+      "shuffle_sentences": 1000,
+      "swap_last_two": 500,
+      "wrong_story": 300,
+      "truncated": 200
+    },
+    "length_control": {
+      "shuffle_sentences": "exact token-length equality",
+      "swap_last_two": "exact token-length equality",
+      "wrong_story": "within +-5% token length",
+      "truncated": "shorter by construction; ratio recorded, not constrained (pre-registration amendment 2026-12-24 before any G3 run)"
+    },
+    "note": "preference pairs are corpus-derived corruptions; no human preference labels",
+    "train": {
+      "file": "data/processed/pref_train.jsonl",
+      "sha256": "08eaeb5cd6ba16a587adb7a88f575029dbe040c1dc94294c7aa0e07b6ce7a856",
+      "rows": [
+        20000,
+        2732634
+      ],
+      "pairs": 20000,
+      "families": {
+        "shuffle_sentences": 10000,
+        "swap_last_two": 5000,
+        "wrong_story": 3000,
+        "truncated": 2000
+      },
+      "chosen_tokens_mean": 203.917,
+      "rejected_tokens_mean": 193.187,
+      "rejected_over_chosen_min": 0.2308,
+      "rejected_over_chosen_max": 1.05,
+      "exact_length_match": 15146,
+      "rows_min": 20088,
+      "rows_max": 2732574
+    },
+    "dev": {
+      "file": "data/processed/pref_dev.jsonl",
+      "sha256": "1aeecc60e022d4c4003e203b9a5ccf6ddb38f56fba0f1b6b0763ae90ecea3c2f",
+      "rows": [
+        20000,
+        2732634
+      ],
+      "note": "carved from train rows, disjoint from pref_train; tuning/diagnostics only",
+      "pairs": 1000,
+      "families": {
+        "shuffle_sentences": 500,
+        "swap_last_two": 250,
+        "wrong_story": 150,
+        "truncated": 100
+      },
+      "chosen_tokens_mean": 205.511,
+      "rejected_tokens_mean": 194.644,
+      "rejected_over_chosen_min": 0.2696,
+      "rejected_over_chosen_max": 1.0498,
+      "exact_length_match": 753,
+      "rows_min": 21576,
+      "rows_max": 2722729
+    },
+    "heldout": {
+      "file": "data/processed/pref_heldout.jsonl",
+      "sha256": "6eb4616ce7340370b498ca4b124cd11ef1a40606844caed4cb3ee30ecdb805a3",
+      "rows": [
+        5000,
+        10000
+      ],
+      "note": "reserved rows 5,000-9,999; never trained on",
+      "pairs": 2000,
+      "families": {
+        "shuffle_sentences": 1000,
+        "swap_last_two": 500,
+        "wrong_story": 300,
+        "truncated": 200
+      },
+      "chosen_tokens_mean": 204.151,
+      "rejected_tokens_mean": 193.076,
+      "rejected_over_chosen_min": 0.3303,
+      "rejected_over_chosen_max": 1.0496,
+      "exact_length_match": 1511,
+      "rows_min": 5002,
+      "rows_max": 9995
+    },
+    "dropped": {
+      "train": {
+        "no_wrong_story": 1
+      },
+      "dev": {},
+      "heldout": {}
+    }
+  },
+  "rlvr": {
+    "version": 1,
+    "builder": "scripts/build_rl_data.py",
+    "builder_sha256": "0419dea837b5ff9de6319a04b9c939bfa6dcc17fc1feab0bffda979854fff5a1",
+    "verifier": "tinyllm/verify.py",
+    "verifier_sha256": "cb5822f68dbb2a99ac0817292424ff7f60c4e5d091a908de85728e1d715a4b7d",
+    "seed": 1234,
+    "families": [
+      "subject",
+      "two_subjects",
+      "target_word",
+      "three_sentences"
+    ],
+    "targets_per_family": {
+      "train": 1200,
+      "dev": 100,
+      "heldout": 200
+    },
+    "reward": "binary: all checks pass -> 1, else 0; per-check breakdown logged",
+    "template_version": 1,
+    "template_sha256": "82d82d55ca28651409a480ce5275ea16ec596fb1dc01a9a7fd06585a2b159ae9",
+    "note": "constraint satisfaction, not truth; no factual/math ground truth in TinyStories",
+    "sources": {
+      "train": "data/processed/sft_train_100k.jsonl",
+      "dev": "data/processed/sft_dev_100k.jsonl",
+      "heldout": "data/processed/sft_heldout_100k.jsonl"
+    },
+    "train": {
+      "file": "data/processed/rlvr_train.jsonl",
+      "sha256": "1ba6e5b9acf63f04070e2635efee7e0494bf8295392475223d1a0e8fccb1645f",
+      "rows": [
+        20000,
+        2732634
+      ],
+      "prompts": 4800,
+      "families": {
+        "subject": 1200,
+        "two_subjects": 1200,
+        "target_word": 1200,
+        "three_sentences": 1200
+      },
+      "rows_min": 20376,
+      "rows_max": 2732132
+    },
+    "dev": {
+      "file": "data/processed/rlvr_dev.jsonl",
+      "sha256": "86cd188a6b881b2e33307694a82a122d458ce3347da999447373bba44dcf0728",
+      "rows": [
+        20000,
+        2732634
+      ],
+      "prompts": 400,
+      "families": {
+        "subject": 100,
+        "two_subjects": 100,
+        "target_word": 100,
+        "three_sentences": 100
+      },
+      "rows_min": 23976,
+      "rows_max": 2726374
+    },
+    "heldout": {
+      "file": "data/processed/rlvr_heldout.jsonl",
+      "sha256": "4a0f282ccf4b96da841f049febc6cd716f0c64860c48464e5c17fc13b6299648",
+      "rows": [
+        5000,
+        10000
+      ],
+      "prompts": 800,
+      "families": {
+        "subject": 200,
+        "two_subjects": 200,
+        "target_word": 200,
+        "three_sentences": 200
+      },
+      "rows_min": 5023,
+      "rows_max": 9995
     }
   }
 }
