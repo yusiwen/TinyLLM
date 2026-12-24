@@ -1,5 +1,43 @@
 # Changelog
 
+## v0.4.0 — 2026-12-25
+
+### Features
+
+- Phase 3 (PLAN §15): preference and RL layer on top of S2, additive.
+  - `scripts/build_pref_data.py`: 20,000 train / 1,000 dev / 2,000 held-out preference
+    pairs from four corruption families; length control exact for shuffle/swap, ±5 % for
+    wrong-story, truncated shorter by construction; manifest `pref` block.
+  - `scripts/build_rl_data.py` + `tinyllm/verify.py`: 4,800 / 400 / 800 constraint prompts
+    over subject, two_subjects, target_word, three_sentences; deterministic binary verifier;
+    manifest `rlvr` block.
+  - `tinyllm/reward.py` (BT head on final hidden state, baselines, retention ruler,
+    eval-only), `tinyllm/dpo.py` (β=0.1, frozen S2 reference, response-token log-probs),
+    `tinyllm/grpo.py` (G=8, group-normalised advantage, flat groups zero, KL to S2),
+    `tinyllm/ppo.py` (gated, RM + value head + GAE + clip, hard-stop guard).
+  - `tinyllm/model.py`: optional `return_hidden=False` hook (default outputs unchanged).
+  - Configs: `configs/{reward,dpo,grpo,ppo}-d26m-*.yaml`; tests: `test_phase3.py`,
+    `test_pref_data.py`, `test_verifier.py`.
+- Reports added: `reports/2026-12-25-reward-d26m-pref.md`,
+  `reports/2026-12-25-dpo-d26m-pref.md`, `reports/2026-12-25-grpo-d26m-rlvr.md`,
+  `reports/2026-12-25-ppo-d26m-pref.md`.
+
+### Results (GB10, bf16 autocast, fp32 loss, seed 1234)
+
+| arm | target metric | SFT held-out pair loss | val bpb | checklist | bar |
+|---|---|---|---|---|---|
+| reward model | held-out pair accuracy 0.9845 | 1.3350 | 0.587743 | 4/12 | accuracy bar met; backbone retention fails |
+| DPO | held-out implicit accuracy 0.9875 | 1.0875 | 0.431322 | 12/12 | not met |
+| GRPO + verifier | held-out greedy subject 0.685→0.995, two_subjects 0.305→0.980, target_word 0.205→0.845 | 1.0822 | 0.442885 | 12/12 | not met |
+| PPO (gated in) | hard stop at step 149; SFT held-out 8.4312 > 1.041977; true verifier 0.355→0 | 8.4312 | 1.562029 | 8/12 | hard stop triggered |
+
+Baselines on held-out preference pairs: random 0.5000, length 0.5503, subject-overlap
+0.5870, S2 mean NLL 0.9235. GRPO baseline calibration: `three_sentences` is flat at zero;
+the other three families have non-zero group variance. DPO and GRPO improved their target
+objective while exceeding the pre-registered retention limits; the RM backbone lost its
+generative contract; PPO collapsed and hit its hard stop. No post-hoc tuning or threshold
+change was applied. Refusal and sycophancy remain unmeasured (no data).
+
 ## v0.3.0 — 2026-12-24
 
 ### Features

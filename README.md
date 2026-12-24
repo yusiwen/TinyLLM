@@ -77,7 +77,7 @@ See `reports/2026-05-06-compare.md` and `docs/data-migration.md`.
   (held-out pair loss 1.0638 vs 1.2469 base, −14.7 %); v0.3 completes D-26M's pretraining
   (2B tokens) and repeats the same SFT recipe, reaching held-out pair loss 0.947252 — 24.0 %
   below the C-11M base (the pre-registered bar) — story val bpb 0.397011 (+0.011021 vs its own
-  base), format checklist 12/12. Still no preference learning / RL; one seed.
+  base), format checklist 12/12. v0.4 adds the Phase 3 preference/RL arms (see below); one seed.
 - bpb is only comparable across tokenizers within the same era/val bytes; never compare raw token loss.
 - TinyStories is highly templated: memorization probes match 22-35 token spans (expected for this scale).
 - gpt4-clean test rows 0-4,999 are a one-shot final check; rows 5,000-9,999 are reserved and untouched.
@@ -94,7 +94,7 @@ See `reports/2026-05-06-compare.md` and `docs/data-migration.md`.
 - Runs & reports: `reports/2026-12-23-sft-c11m.md` (λ=0) and
   `reports/2026-12-23-sft-c11m-lambda01.md` (λ=0.1): held-out pair loss 1.0638 / 1.0635 vs
   1.2469 base; val bpb 0.442175 / 0.441115; checklist 12/12.
-- Not planned: preference learning / reward model / RL (no data, no spec).
+- Phase 2 scope was SFT only; preference learning / RL is Phase 3 (v0.4.0, below).
 - Optional demo: `scripts/export_bin.py` + llama2.c `run.c` greedy generation.
 
 ## Phase 2.1 (v0.3.0) — D-26M 2B + the same SFT recipe (bar met)
@@ -107,6 +107,36 @@ See `reports/2026-05-06-compare.md` and `docs/data-migration.md`.
   0.998195 at 1B (−19.9 %), **0.947252 at 2B (−24.0 %)** — the §13.5 bar ≤ 0.997513 is met.
 - Reports: `reports/2026-12-24-d26m-1b.md`, `reports/2026-12-24-sft-d26m-1b-100k.md`,
   `reports/2026-12-24-d26m-2b.md`, `reports/2026-12-24-sft-d26m-2b-100k.md`.
+
+## Phase 3 (v0.4.0) — preference & RL (executed; retention bars miss)
+
+Pre-registered in PLAN §15 (v1.16), initialised from S2; tokenizer/template frozen and
+reserved rows still evaluation-only. Implemented in `tinyllm/{verify,reward,dpo,grpo,ppo}.py`,
+`scripts/build_{pref,rl_data}.py`; manifest gained `pref` and `rlvr` blocks.
+
+- Data: `pref_{train,dev,heldout}.jsonl` = 20,000 / 1,000 / 2,000 pairs over four
+  deterministic corruption families (shuffle sentences, swap last two, wrong story ±5 %
+  length, truncated); `rlvr_{train,dev,heldout}.jsonl` = 4,800 / 400 / 800 prompts over
+  four constraint families (subject, two_subjects, target_word, three_sentences), binary
+  verifier. Both store text only; tokenization stays in the loaders.
+- Baselines (S2, held-out): length 0.5503, subject-overlap 0.5870, S2 mean NLL 0.9235;
+  dev sampled G=8 has three non-flat families (`three_sentences` is dead at 0).
+
+| arm | objective metric | retention (S2 ruler) | pre-registered bar |
+|---|---|---|---|
+| P3.1 reward model | held-out pairwise accuracy **0.9845** (families 0.95–1.00; margin +25.40) | backbone fails as a generator: held-out pair loss 1.3350, val bpb 0.587743, checklist 4/12, length 2.38× | accuracy bar **met**; retention axes not met (reported separately) |
+| P3.2 DPO | held-out implicit accuracy **0.9875** (policy-likelihood 0.8850) | pair loss 1.0875, val bpb 0.431322 (+0.045332 base), checklist 12/12, length 0.994×/1.023× | **not met** (held-out pair loss and val bpb exceed limits) |
+| P3.3 GRPO + verifier | held-out greedy: subject 0.685→**0.995**, two_subjects 0.305→**0.980**, target_word 0.205→**0.845**, three_sentences 0→0; mean reward 0.6416, flat groups 0.785 | pair loss 1.0822, val bpb 0.442885 (+0.056895), checklist 12/12, length 0.659×/0.666× | **not met** (retention fails; 3 families improved ≥ +0.10) |
+| P3.4 PPO (gated in) | hard stop at step 149: RM score 5.03→3.91, true verifier 0.355→0, tokens 146.8→16.6, KL 0.16→8.68 | SFT held-out 8.4312 (> 1.041977 hard stop); val bpb 1.562029; checklist 8/12 | **hard stop triggered**; collapse recorded, not tuned |
+
+- Reports: `reports/2026-12-25-reward-d26m-pref.md`, `reports/2026-12-25-dpo-d26m-pref.md`,
+  `reports/2026-12-25-grpo-d26m-rlvr.md`, `reports/2026-12-25-ppo-d26m-pref.md`.
+- Reading: the synthetic preference/verifier signals are learnable at 26M — DPO and GRPO
+  move their target metrics sharply — but the fixed pre-registered recipes forgot the SFT
+  turn contract: DPO and GRPO hold-out pair losses and story val bpb both exceed the
+  retention limits; the RM backbone loses its generative contract; PPO collapses into
+  short outputs and is stopped by the guard. No post-hoc tuning was applied; a follow-up
+  needs a new pre-registration. No human preference, refusal or sycophancy data was used.
 
 ## License
 

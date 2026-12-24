@@ -817,20 +817,47 @@ def main(argv: list[str] | None = None) -> int:
                 else "—",
             }
         )
-    base_rows = []
+    dev_g = (baseline or {}).get("dev_greedy", {}).get("families", {})
+    dev_s = (baseline or {}).get("dev_sampled", {}).get("families", {})
+    calibration_rows = []
     for fam in FAMILIES:
-        b = base_fams.get(fam, {})
-        base_rows.append(
+        dg = dev_g.get(fam, {})
+        ds = dev_s.get(fam, {})
+        hg = base_fams.get(fam, {})
+        calibration_rows.append(
             {
+                "split": "dev",
                 "family": fam,
-                "greedy": f"{b.get('pass_rate', float('nan')):.4f}" if b else "—",
-                "sample_pass": f"{b.get('sample_pass_rate', float('nan')):.4f}" if b else "—",
-                "flat_frac": f"{b.get('flat_group_fraction', float('nan')):.3f}" if b else "—",
-                "mean_group_variance": f"{b.get('mean_group_variance', float('nan')):.4f}"
-                if b
+                "greedy": f"{dg.get('pass_rate', float('nan')):.4f}" if dg else "—",
+                "sample_pass": f"{ds.get('sample_pass_rate', float('nan')):.4f}" if ds else "—",
+                "flat_frac": f"{ds.get('flat_group_fraction', float('nan')):.3f}" if ds else "—",
+                "mean_group_variance": f"{ds.get('mean_group_variance', float('nan')):.4f}"
+                if ds
                 else "—",
+                "any_pass": f"{ds.get('any_pass_rate', float('nan')):.4f}" if ds else "—",
+                "all_pass": f"{ds.get('all_pass_rate', float('nan')):.4f}" if ds else "—",
             }
         )
+    for fam in FAMILIES:
+        hg = base_fams.get(fam, {})
+        calibration_rows.append(
+            {
+                "split": "held-out",
+                "family": fam,
+                "greedy": f"{hg.get('pass_rate', float('nan')):.4f}" if hg else "—",
+                "sample_pass": "—",
+                "flat_frac": "—",
+                "mean_group_variance": "—",
+                "any_pass": "—",
+                "all_pass": "—",
+            }
+        )
+    calibration_note = (
+        "Dev greedy and dev sampled (G=8) calibrate group variance before any gradient "
+        "step; held-out greedy is the baseline for the post-training bar. Calibration gate "
+        "(PLAN 15.7): at least two families must have non-zero within-group variance under "
+        "G=8."
+    )
     sections = [
         (
             "Training",
@@ -856,15 +883,20 @@ def main(argv: list[str] | None = None) -> int:
             ),
         ),
         (
-            "S2 baseline (held-out greedy)",
-            _md_table(
-                base_rows,
+            "S2 baseline calibration",
+            calibration_note
+            + "\n\n"
+            + _md_table(
+                calibration_rows,
                 [
+                    "split",
                     "family",
                     "greedy",
                     "sample_pass",
                     "flat_frac",
                     "mean_group_variance",
+                    "any_pass",
+                    "all_pass",
                 ],
             ),
         ),
