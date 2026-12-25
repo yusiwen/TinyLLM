@@ -7,20 +7,25 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
-import torch
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-from tinyllm.anchor import load_dev_baseline
-from tinyllm.reward import (
+import torch  # noqa: E402
+
+from tinyllm.anchor import load_dev_baseline  # noqa: E402
+from tinyllm.reward import (  # noqa: E402
     evaluate_pref_pairs,
     load_pairs,
     load_phase_config,
     load_reward_model,
     pref_metrics,
 )
-from tinyllm.sft import evaluate_pairs
-from tinyllm.tokenizer import Tokenizer, sha256_file
+from tinyllm.sft import evaluate_pairs  # noqa: E402
+from tinyllm.tokenizer import Tokenizer, sha256_file  # noqa: E402
 
 E3 = "runs/2026-12-25-recipeE-rm-selected/ckpt.pt"
 F4 = "runs/2026-12-25-recipeF-rm-selected/ckpt.pt"
