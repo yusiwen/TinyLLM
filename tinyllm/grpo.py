@@ -638,6 +638,7 @@ def main(argv: list[str] | None = None) -> int:
     dev_items = _load_split(manifest, data_dir, "dev", files["dev"])
     anchor_weight = float(gcfg.get("anchor_weight", 0.0) or 0.0)
     anchor_batch = int(gcfg.get("anchor_batch", 8))
+    dev_ratio_limit = float(gcfg.get("dev_ratio_limit", 1.05))
     anchor_seed = int(gcfg.get("anchor_seed", cfg.train.seed))
     dev_sft_path = Path("data/processed/sft_dev_100k.jsonl")
     if not dev_sft_path.exists():
@@ -753,7 +754,7 @@ def main(argv: list[str] | None = None) -> int:
             np.mean([dev_g["families"].get(f, {}).get("pass_rate", 0.0) for f in active])
         )
         eligible_target = len(improved) >= 2
-        eligible_ret = dev_ratio <= 1.05
+        eligible_ret = dev_ratio <= dev_ratio_limit
         eligible = bool(eligible_target and eligible_ret)
         result = {
             "mode": "dev-only",
@@ -770,6 +771,7 @@ def main(argv: list[str] | None = None) -> int:
             "dev_sft_loss": dev_sft["loss"],
             "dev_baseline_s2_loss": d_s2,
             "dev_sft_loss_ratio": dev_ratio,
+            "dev_ratio_limit": dev_ratio_limit,
             "improved_families": improved,
             "mean_active_pass": mean_active,
             "eligible_target": eligible_target,
@@ -784,6 +786,7 @@ def main(argv: list[str] | None = None) -> int:
                     "mean_active_pass": mean_active,
                     "improved": improved,
                     "dev_sft_loss_ratio": dev_ratio,
+                    "dev_ratio_limit": dev_ratio_limit,
                     "eligible": eligible,
                     "train_wall_s": stats["train_wall_s"],
                 }
@@ -920,6 +923,7 @@ def main(argv: list[str] | None = None) -> int:
         "dev_sft_loss": dev_sft["loss"],
         "dev_baseline_s2_loss": d_s2,
         "dev_sft_loss_ratio": dev_ratio,
+        "dev_ratio_limit": dev_ratio_limit,
     }
     (out_dir / "metrics.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
 

@@ -75,17 +75,52 @@ def pair_example(
 
 
 class RewardModel(nn.Module):
-    """S2 Llama backbone plus a scalar head on the final hidden state."""
+    """S2 Llama backbone plus a scalar head (linear last-token by default).
 
-    def __init__(self, cfg: Config):
+    Optional Recipe C frozen-backbone heads: ``pool`` selects the last scored
+    hidden state (``last``), the masked mean over scored response positions
+    (``mean``), or their concatenation (``last_mean``); ``head_type="mlp"``
+    replaces the linear head with Linear(in, hidden) -> GELU -> Linear(hidden, 1).
+    The default path keeps the legacy ``head.weight`` state dict.
+    """
+
+    def __init__(
+        self,
+        cfg: Config,
+        *,
+        head_type: str = "linear",
+        pool: str = "last",
+        head_hidden: int = 256,
+    ):
         super().__init__()
+        if head_type not in {"linear", "mlp"}:
+            raise ValueError(f"unknown head_type {head_type!r}")
+        if pool not in {"last", "mean", "last_mean"}:
+            raise ValueError(f"unknown pool {pool!r}")
         self.cfg = cfg
+        self.head_type = head_type
+        self.pool = pool
+        self.head_hidden = int(head_hidden)
         self.llama = Llama(cfg)
-        self.head = nn.Linear(cfg.model.d_model, 1, bias=False)
-        nn.init.normal_(self.head.weight, mean=0.0, std=0.02)
+        feat_dim = cfg.model.d_model * (2 if pool == "last_mean" else 1)
+        if head_type == "linear":
+            self.head = nn.Linear(feat_dim, 1, bias=False)
+            nn.init.normal_(self.head.weight, mean=0.0, std=0.02)
+        else:
+            self.mlp = nn.Sequential(
+                nn.Linear(feat_dim, self.head_hidden),
+                nn.GELU(),
+                nn.Linear(self.head_hidden, 1),
+            )
 
-    def score(self, x: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
-        """Scalar reward per row at the last scored (response EOS) position."""
+    def head_meta(self) -> dict:
+        return {
+            "head_type": self.head_type,
+            "pool": self.pool,
+            "head_hidden": self.head_hidden,
+        }
+
+    def _features(self, x: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
         _, _, _, hidden = self.llama(x, return_hidden=True)
         mask = labels != -1
         positions = torch.arange(x.shape[1], device=x.device).unsqueeze(0)
@@ -93,8 +128,22 @@ class RewardModel(nn.Module):
         if bool((last < 0).any()):
             raise ValueError("row has no scored tokens")
         b = torch.arange(x.shape[0], device=x.device)
-        vec = hidden[b, last].float()
-        return self.head(vec).squeeze(-1)
+        last_vec = hidden[b, last].float()
+        if self.pool == "last":
+            return last_vec
+        m = mask.float()
+        denom = m.sum(dim=1, keepdim=True).clamp(min=1.0)
+        mean_vec = (hidden.float() * m.unsqueeze(-1)).sum(dim=1) / denom
+        if self.pool == "mean":
+            return mean_vec
+        return torch.cat([last_vec, mean_vec], dim=-1)
+
+    def score(self, x: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+        """Scalar reward per row at the last scored (response EOS) position."""
+        vec = self._features(x, labels)
+        if self.head_type == "linear":
+            return self.head(vec).squeeze(-1)
+        return self.mlp(vec).squeeze(-1)
 
 
 def load_reward_model(
@@ -105,7 +154,15 @@ def load_reward_model(
     expected_tokenizer_sha256: str | None = None,
 ) -> RewardModel:
     payload = torch.load(path, map_location="cpu")
-    model = RewardModel(cfg)
+    meta = payload.get("reward_head") or {}
+    if not isinstance(meta, dict):
+        meta = {}
+    model = RewardModel(
+        cfg,
+        head_type=str(meta.get("head_type", "linear")),
+        pool=str(meta.get("pool", "last")),
+        head_hidden=int(meta.get("head_hidden", 256)),
+    )
     model.load_state_dict(payload["model_state_dict"], strict=True)
     if expected_tokenizer_sha256 and payload.get("tokenizer_sha256") not in (
         None,
@@ -596,7 +653,16 @@ def _train_reward(args) -> int:
     out_dir = Path(args.out_dir) if args.out_dir else Path("runs") / cfg.name
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    model = RewardModel(cfg).to(device)
+    head_type = str(rcfg.get("head_type", "linear"))
+    pool = str(rcfg.get("pool", "last"))
+    head_hidden = int(rcfg.get("head_hidden", 256))
+    model = RewardModel(
+        cfg, head_type=head_type, pool=pool, head_hidden=head_hidden
+    ).to(device)
+    print(
+        f"REWARD_HEAD head_type={head_type} pool={pool} head_hidden={head_hidden}",
+        flush=True,
+    )
     init_path = args.init_from or rcfg.get("init_from")
     if init_path:
         ckpt = load_checkpoint(init_path, map_location="cpu")
@@ -612,7 +678,7 @@ def _train_reward(args) -> int:
         for p in model.llama.parameters():
             p.requires_grad_(False)
         print(
-            "FREEZE_BACKBONE True: training scalar head only "
+            "FREEZE_BACKBONE True: training reward head only "
             f"({sum(p.numel() for p in model.parameters() if p.requires_grad)} trainable params)",
             flush=True,
         )
@@ -763,6 +829,7 @@ def _train_reward(args) -> int:
             "loss_mean": float(np.mean(losses)),
             "train_wall_s": train_wall,
             "freeze_backbone": freeze_backbone,
+            "reward_head": model.head_meta(),
             "dev": dev_metrics,
             "eligible": bool(
                 dev_metrics["accuracy"] >= 0.70
@@ -779,6 +846,9 @@ def _train_reward(args) -> int:
                         f: round(v["accuracy"], 4) for f, v in dev_metrics["families"].items()
                     },
                     "eligible": result["eligible"],
+                    "head_type": head_type,
+                    "pool": pool,
+                    "head_hidden": head_hidden,
                     "train_wall_s": train_wall,
                 }
             ),
@@ -799,6 +869,7 @@ def _train_reward(args) -> int:
             "train_file_sha256": sha256_file(train_file),
             "kind": "reward-model",
             "freeze_backbone": freeze_backbone,
+            "reward_head": model.head_meta(),
         },
     )
     (out_dir / "config.yaml").write_text(config_path.read_text(encoding="utf-8"), encoding="utf-8")
@@ -862,6 +933,7 @@ def _train_reward(args) -> int:
         "baselines": baselines,
         "length_spearman": len_corr,
         "freeze_backbone": freeze_backbone,
+        "reward_head": model.head_meta(),
         "bar": rm_bar,
     }
     (out_dir / "metrics.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
@@ -889,8 +961,7 @@ def _train_reward(args) -> int:
             "train_wall_s": round(train_wall, 1),
             "freeze_backbone": freeze_backbone,
             "loss": "Bradley-Terry -log sigmoid(r_chosen - r_rejected)",
-            "reward_head": "final hidden state at response EOS -> Linear(d_model,1,bias=False)",
-            "verifier_sha256": None,
+            "reward_head": f"{head_type} pool={pool} head_hidden={head_hidden}",
         },
     )
     fam_rows = []
