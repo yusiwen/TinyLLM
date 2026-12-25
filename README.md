@@ -77,8 +77,9 @@ See `reports/2026-05-06-compare.md` and `docs/data-migration.md`.
   (held-out pair loss 1.0638 vs 1.2469 base, −14.7 %); v0.3 completes D-26M's pretraining
   (2B tokens) and repeats the same SFT recipe, reaching held-out pair loss 0.947252 — 24.0 %
   below the C-11M base (the pre-registered bar) — story val bpb 0.397011 (+0.011021 vs its own
-  base), format checklist 12/12. v0.4 adds Phase 3 preference/RL arms; v0.5 adds the Recipe B
-  retention-repair campaign (DPO passes; GRPO misses val bpb; frozen-head RM negative). One seed.
+  base), format checklist 12/12. v0.4 adds Phase 3 preference/RL arms; v0.5 adds Recipe B
+  retention repair (DPO passes; GRPO misses val bpb; frozen-head RM negative); v0.6 adds
+  Recipe C (GRPO closes val bpb; richer frozen RM head still misses baseline margin). One seed.
 - bpb is only comparable across tokenizers within the same era/val bytes; never compare raw token loss.
 - TinyStories is highly templated: memorization probes match 22-35 token spans (expected for this scale).
 - gpt4-clean test rows 0-4,999 are a one-shot final check; rows 5,000-9,999 are reserved and untouched.
@@ -168,6 +169,36 @@ New additive code: `tinyllm/anchor.py` (SFT replay anchor), `reward.freeze_backb
 
 Reports: `reports/2026-12-25-recipeB-diagnostic.md`, `reports/2026-12-25-recipeB-grid.md`,
 `reports/2026-12-25-recipeB-dpo.md`, `reports/2026-12-25-recipeB-grpo.md`.
+
+## Phase 3.2 (v0.6.0) — Recipe C: GRPO bar met, RM richer frozen head still misses baseline margin
+
+Pre-registered in PLAN §15.16; dev-only grids, selected arm reads the held-out ruler once;
+old §15.4 bars and §15.14/§15.15 reports untouched. DPO is the unchanged Recipe B D3
+result (bar met) and was not re-run.
+
+- P3.C RM (frozen backbone, richer frozen-feature heads: mean / last+mean pooling, MLP):
+  H1 mean-MLP dev 0.9140; **H2 last+mean-MLP dev 0.9225 (selected)**; H3 lr 3e-4 dev
+  0.9210. Selected H2 held-out overall **0.9080** (shuffle 0.9980, swap 0.8540,
+  truncated 0.9900, wrong_story 0.6433); all families ≥ 0.60 and retention equals S2
+  (pair loss 0.947252, bpb 0.397011, checklist 12/12), but **0.9080 < best baseline
+  0.9235**, and the bar needs ≥ baseline + 0.05 = 0.9735 → **RM bar not met** (the rich
+  frozen head did fix wrong_story separability).
+- P3.C GRPO (dev retention gate pre-declared **≤ 1.03**): CG1 ratio 1.0324 (not
+  eligible, mean 0.9333); **CG2 (lr 1.5e-5, kl 0.1, λ 0.03, 300 steps): ratio 1.0268,
+  mean 0.9333 (selected)**; CG3 (lr 1e-5, λ 0.02) ratio 1.0208, mean 0.9100 (eligible);
+  CG4 (250 steps, λ 0.03) ratio 1.0339 (not eligible, mean 0.9100). Selected CG2
+  held-out greedy: subject **0.9900** (+0.3050), two_subjects **0.9550** (+0.6500),
+  target_word **0.7600** (+0.5550), three_sentences 0.0000 (dead); holding pair loss
+  **0.970654** (≤0.994615), val bpb **0.405310** (≤0.405990, margin +0.000680),
+  checklist 12/12, length 0.695×/0.752× → **GRPO bar met** (all three active families up
+  ≥ +0.30). The val-bpb margin is small and should be read as such; no post-hoc tuning.
+- P3.C PPO **not run**: gate requires selected RM bar **and** selected GRPO bar (DPO
+  still met); RM fails, so the gate stays closed.
+- Small fix during the grid: CG3's config wrote `1e-05` (PyYAML parsed as string); changed
+  to `1.0e-05`, float-lr test added, CG3 rerun. No threshold/protocol change.
+
+Reports: `reports/2026-12-25-recipeC-grid.md`, `reports/2026-12-25-recipeC-rm.md`,
+`reports/2026-12-25-recipeC-grpo.md`.
 
 ## License
 

@@ -1,5 +1,36 @@
 # Changelog
 
+## v0.6.0 — 2026-12-25
+
+### Features
+
+- Recipe C gap-closing campaign (PLAN §15.16), additive:
+  - `tinyllm/reward.py`: optional `reward.head_type` (`linear|mlp`), `reward.pool`
+    (`last|mean|last_mean`) and `reward.head_hidden`; default path is legacy
+    `head.weight` (old checkpoints load as linear/last). Checkpoint metadata `reward_head`
+    reconstructs the head in `load_reward_model`.
+  - `tinyllm/grpo.py`: `grpo.dev_ratio_limit` config (default 1.05) for `--dev-only`
+    retention eligibility; reported in metrics.
+  - `scripts/select_recipec.py`, `configs/recipeC-reward-h{1,2,3}.yaml`,
+    `configs/recipeC-grpo-cg{1,2,3,4}.yaml`, `configs/recipeC-ppo.yaml` (unused,
+    gate closed), `tests/test_recipec.py`.
+  - Fix: CG3 config `lr` written `1.0e-05` (was `1e-05`, YAML parsed as string) plus
+    float-lr test.
+
+### Results (GB10, bf16 autocast, fp32 loss, seed 1234)
+
+| arm | dev selection | full held-out / final | bar |
+|---|---|---|---|
+| RM (frozen backbone, rich frozen head) | H1 0.9140 / **H2 0.9225** / H3 0.9210; all families ≥0.60 | held-out 0.9080 (families .998/.854/.990/.6433); retention = S2 (pair loss .947252, bpb .397011, checklist 12/12) | **not met** (0.9080 < 0.9235 baseline; needs ≥0.9735) |
+| GRPO CG2 | lr 1.5e-5, kl 0.1, λ 0.03, 300 steps; dev ratio 1.0268, mean 0.9333 | greedy .990/.955/.760/0; pair loss 0.970654; bpb 0.405310; checklist 12/12; length 0.695×/0.752× | **met** (val bpb margin +0.000680) |
+| PPO | gate requires RM + GRPO + DPO | not run | gated off |
+
+- CG1 ratio 1.0324 (not eligible), CG3 ratio 1.0208/mean 0.9100 (eligible), CG4 ratio
+  1.0339 (not eligible); selection picked CG2 by highest eligible mean active pass.
+- DPO D3 remains the Recipe B result (bar met); old §15.14/§15.15 reports untouched.
+- Reports: `reports/2026-12-25-recipeC-grid.md`, `reports/2026-12-25-recipeC-rm.md`,
+  `reports/2026-12-25-recipeC-grpo.md`.
+
 ## v0.5.0 — 2026-12-25
 
 ### Features
