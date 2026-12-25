@@ -105,6 +105,7 @@ def test_recipe_c_grpo_configs_set_strict_dev_limit():
         raw = yaml.safe_load(p.read_text(encoding="utf-8"))
         assert raw["grpo"]["dev_ratio_limit"] == 1.03
         assert raw["grpo"]["anchor_batch"] == 8
+        assert isinstance(raw["train"]["lr"], float)
 
 
 def test_select_recipec_grid(tmp_path):

@@ -40,7 +40,7 @@ train:
   grad_clip: 1.0
   iters: 300
   log_interval: 10
-  lr: 1e-05
+  lr: 1.0e-05
   min_lr_ratio: 0.1
   seed: 1234
   warmup_iters: 20
