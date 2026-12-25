@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.11.0 — 2026-12-25
+
+### Features
+
+- Recipe G/H RM closeout: `scripts/soup_recipeG.py` (E3/F4/D4 soups),
+  `scripts/soup_recipeH.py` (G1×Phase3/F4 soups), `scripts/select_recipe{G,H}.py`,
+  `configs/recipeG-rm-g{1..3}.yaml`, `configs/recipe{G,H}-ppo.yaml` (unused),
+  `tests/test_recipe{G,H}.py`.
+
+### Results (GB10, bf16 autocast, fp32 loss, seed 1234)
+
+- Recipe G: soups dev 0.9645–0.9655; G1 λ0.25 3ep dev 0.9685 selected → held-out
+  **0.9715** (families .997/.928/1.000/.940), retention pair .957832, bpb .404476,
+  checklist **12/12**, length 1.045×/.995× all pass (retention met); accuracy 0.0020
+  short of 0.9735 → RM bar not met.
+- Recipe H: H5 (G1 .50 + F4 .50) dev 0.9700 selected → held-out **0.97125** (families
+  .997/.928/1.000/.938), retention pair .958080, bpb .404796, checklist **12/12**,
+  length .998×/.991× all pass; accuracy 0.00225 short → RM bar not met. PPO gated off.
+- Reports: `reports/2026-12-25-recipeG-{grid,rm}.md`,
+  `reports/2026-12-25-recipeH-{grid,rm}.md`.
+
 ## v0.9.0 — 2026-12-25
 
 ### Features

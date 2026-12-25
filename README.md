@@ -264,6 +264,24 @@ lr 1e-5 or 1.5e-5, λ 0.10–0.20; dev gate acc ≥0.95 / families ≥0.70 / rat
 
 Reports: `reports/2026-12-25-recipeF-grid.md`, `reports/2026-12-25-recipeF-rm.md`.
 
+## Phase 3.6–3.7 (v0.10.0–v0.11.0) — Recipes G/H: RM closeout attempts (still short)
+
+- **Recipe G (v0.10.0, PLAN §15.20):** checkpoint soups E3/F4/D4 evaluated dev-only
+  (0.9645–0.9655); retrains G1 λ0.25 3ep dev 0.9685 selected, G2 0.9620, G3 0.9650.
+  G1 held-out **0.9715** (families .997/.928/1.000/.940); retention pair .957832,
+  bpb .404476, **checklist 12/12**, length 1.045×/.995× all pass → retention met;
+  accuracy 0.0020 short of 0.9735 → RM bar not met.
+- **Recipe H (v0.11.0, PLAN §15.21):** weight soups G1/Phase3 and G1/F4 dev-only;
+  H5 (G1 .50 + F4 .50) dev 0.9700 selected; held-out **0.97125** (families
+  .997/.928/1.000/.938); retention pair .958080, bpb .404796, checklist 12/12,
+  length .998×/.991× all pass; accuracy 0.00225 short → **RM bar not met**. Phase 3
+  mixed soups h1–h4 dev 0.9640–0.9660 (not selected). No post-hoc tuning; PPO gate
+  stays closed (`configs/recipeG-ppo.yaml`, `configs/recipeH-ppo.yaml` unused).
+- Code: `scripts/soup_recipeG.py`, `scripts/soup_recipeH.py`,
+  `scripts/select_recipe{G,H}.py`, `configs/recipeG-*.yaml`, `configs/recipeH-ppo.yaml`,
+  `tests/test_recipe{G,H}.py`. Reports: `reports/2026-12-25-recipeG-{grid,rm}.md`,
+  `reports/2026-12-25-recipeH-{grid,rm}.md`.
+
 ## License
 
 MIT — see `LICENSE`. Dataset: TinyStories family, CDLA-Sharing-1.0 (attribution required).
