@@ -1,0 +1,45 @@
+name: recipeF-rm-f1
+model:
+  d_model: 512
+  n_layer: 8
+  n_head: 8
+  n_kv_heads: 8
+  vocab_size: 2048
+  multiple_of: 64
+  tie_embedding: true
+  dropout: 0.0
+  max_seq_len: 512
+  rope_theta: 10000.0
+  rmsnorm_eps: 1.0e-6
+train:
+  batch_size: 32
+  block_size: 512
+  iters: 1875
+  lr: 1.0e-05
+  warmup_iters: 50
+  min_lr_ratio: 0.1
+  beta1: 0.9
+  beta2: 0.95
+  weight_decay: 0.1
+  grad_clip: 1.0
+  eval_interval: 625
+  log_interval: 100
+  grad_accum: 1
+  seed: 1234
+reward:
+  init_from: runs/2026-12-24-sft-d26m-2b-100k/ckpt.pt
+  train_file: data/processed/pref_train.jsonl
+  dev_file: data/processed/pref_dev.jsonl
+  heldout_file: data/processed/pref_heldout.jsonl
+  epochs: 3
+  eval_batch_size: 64
+  freeze_backbone: true
+  unfreeze_last_n: 8
+  anchor_file: data/processed/sft_train_100k.jsonl
+  anchor_weight: 0.1
+  anchor_batch: 8
+  anchor_seed: 1234
+  sft_dev_file: data/processed/sft_dev_100k.jsonl
+  dev_accuracy_min: 0.95
+  dev_family_min: 0.70
+  dev_ratio_limit: 1.03
