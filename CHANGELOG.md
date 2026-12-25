@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.8.0 — 2026-12-25
+
+### Features
+
+- Recipe E RM accuracy/checklist closeout (PLAN §15.18): 3–4 epoch λ grid configs,
+  `scripts/select_recipeE.py`, `tests/test_recipeE.py`, `configs/recipeE-ppo.yaml`
+  (unused, gate closed).
+
+### Results (GB10, bf16 autocast, fp32 loss, seed 1234)
+
+- E1 λ0.25 3ep dev 0.9670 / ratio 1.0090; E2 λ0.50 3ep 0.9665 / 1.0076; **E3 λ0.25
+  4ep 0.9670 / 1.0081 selected**; E4 λ0.75 3ep 0.9660 / 1.0072; all eligible.
+- E3 held-out **0.9685** (shuffle .997 / swap .928 / truncated 1.000 / wrong_story
+  .920); retention: pair loss .955602, bpb .402468, checklist **12/12**, length
+  .994×/.977× all pass. RM bar not met: accuracy 0.0050 below 0.9735, retention now
+  passes; PPO gated off.
+- Reports: `reports/2026-12-25-recipeE-grid.md`, `reports/2026-12-25-recipeE-rm.md`.
+
 ## v0.7.0 — 2026-12-25
 
 ### Features

@@ -231,6 +231,22 @@ New additive code: `reward.anchor_*` SFT replay anchor, `reward.unfreeze_last_n`
 Reports: `reports/2026-12-25-frozen-rm-probe.md`, `reports/2026-12-25-recipeD-grid.md`,
 `reports/2026-12-25-recipeD-rm.md`.
 
+## Phase 3.4 (v0.8.0) — Recipe E: RM accuracy push (0.9685, checklist fixed; 0.0050 short)
+
+Pre-registered PLAN §15.18; RM only, full 8-block unfreeze + linear head + SFT anchor,
+lr 1e-5, 3–4 epochs; dev gate acc ≥0.95 / families ≥0.70 / dev SFT ratio ≤1.03.
+
+- Grid: E1 λ0.25 3ep dev 0.9670 ratio 1.0090; E2 λ0.50 3ep 0.9665 / 1.0076;
+  **E3 λ0.25 4ep dev 0.9670, ratio 1.0081 (selected by tie rule)**; E4 λ0.75 3ep
+  0.9660 / 1.0072. All eligible. E3 held-out: **0.9685** (shuffle .997 / swap .928 /
+  truncated 1.000 / wrong_story .920); required ≥0.9735 → fail by 0.0050. Retention:
+  pair loss .955602, bpb .402468, **checklist 12/12**, length .994×/.977× all pass →
+  retention met; **RM bar not met** on accuracy only. PPO remains gated off.
+- New configs `configs/recipeE-rm-e{1..4}.yaml`, `configs/recipeE-ppo.yaml` (unused),
+  `scripts/select_recipeE.py`, `tests/test_recipeE.py`.
+
+Reports: `reports/2026-12-25-recipeE-grid.md`, `reports/2026-12-25-recipeE-rm.md`.
+
 ## License
 
 MIT — see `LICENSE`. Dataset: TinyStories family, CDLA-Sharing-1.0 (attribution required).
