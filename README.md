@@ -79,7 +79,9 @@ See `reports/2026-05-06-compare.md` and `docs/data-migration.md`.
   below the C-11M base (the pre-registered bar) — story val bpb 0.397011 (+0.011021 vs its own
   base), format checklist 12/12. v0.4 adds Phase 3 preference/RL arms; v0.5 adds Recipe B
   retention repair (DPO passes; GRPO misses val bpb; frozen-head RM negative); v0.6 adds
-  Recipe C (GRPO closes val bpb; richer frozen RM head still misses baseline margin). One seed.
+  Recipe C (GRPO closes val bpb; richer frozen RM head still misses baseline margin); v0.7
+  adds Recipe D (unfreeze + SFT anchor RM reaches 0.9665 held-out, narrowly misses bar and
+  checklist 11/12). One seed.
 - bpb is only comparable across tokenizers within the same era/val bytes; never compare raw token loss.
 - TinyStories is highly templated: memorization probes match 22-35 token spans (expected for this scale).
 - gpt4-clean test rows 0-4,999 are a one-shot final check; rows 5,000-9,999 are reserved and untouched.
@@ -199,6 +201,35 @@ result (bar met) and was not re-run.
 
 Reports: `reports/2026-12-25-recipeC-grid.md`, `reports/2026-12-25-recipeC-rm.md`,
 `reports/2026-12-25-recipeC-grpo.md`.
+
+## Phase 3.3 (v0.7.0) — Recipe D: RM backbone unfreeze + SFT anchor (narrow miss)
+
+Pre-registered in PLAN §15.17 after a dev-only probe closed the frozen route
+(`reports/2026-12-25-frozen-rm-probe.md`: H2 0.9220, S2 mean NLL 0.9190, 5-fold CV
+combination 0.9320 vs required 0.9735). DPO D3 and GRPO CG2 remain met and were not
+re-run; §15.4 bars and §15.14–§15.16 reports untouched.
+
+- RM grid (frozen backbone except last n blocks, SFT anchor from `sft_train_100k`,
+  1250 steps, 2 epochs, batch 32; dev gate accuracy ≥0.95, families ≥0.70, dev SFT
+  ratio ≤1.03):
+  D1 last-1-block λ0.25 → dev 0.9105 (wrong_story 0.5867, not eligible);
+  D2 last-2-block λ0.25 → 0.9185 (wrong_story 0.6367, not eligible);
+  D3 all-8-block λ0.25 → **0.9600**, ratio 1.0098 (eligible);
+  **D4 all-8-block λ0.50 → 0.9600, ratio 1.0078 (selected by tie rule)**.
+- Selected D4 held-out (single read): pairwise accuracy **0.9665** (families shuffle
+  0.9970 / swap 0.9260 / truncated 1.0000 / wrong_story 0.9100); required ≥0.9735
+  (best baseline 0.9235 + 0.05) → **fail by 0.0070**; retention: SFT pair loss
+  **0.954929** pass, val bpb **0.402107** pass, length 1.072×/0.977× pass, checklist
+  **11/12 fail** → **RM bar not met**; no post-hoc retuning.
+- PPO **not run**: gate requires selected RM bar (DPO D3 and GRPO CG2 already met); RM
+  D4 fails, so the gate stays closed.
+
+New additive code: `reward.anchor_*` SFT replay anchor, `reward.unfreeze_last_n`,
+`configure_trainable`, dev SFT ratio and configurable dev gates, `scripts/probe_frozen_rm.py`,
+`scripts/select_reciped.py`, `configs/recipeD-*.yaml`, `tests/test_reciped.py`.
+
+Reports: `reports/2026-12-25-frozen-rm-probe.md`, `reports/2026-12-25-recipeD-grid.md`,
+`reports/2026-12-25-recipeD-rm.md`.
 
 ## License
 

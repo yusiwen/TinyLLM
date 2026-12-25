@@ -1,5 +1,32 @@
 # Changelog
 
+## v0.7.0 — 2026-12-25
+
+### Features
+
+- Recipe D RM backbone-unfreeze + SFT-anchor campaign (PLAN §15.17), additive:
+  - `tinyllm/reward.py`: `reward.unfreeze_last_n` with `configure_trainable` (freeze
+    backbone, then unfreeze top n blocks), `reward.anchor_file` / `anchor_weight` /
+    `anchor_batch` / `anchor_seed` using `SFTAnchor`; dev-only now reports
+    `dev_sft_loss` / `dev_sft_loss_ratio` and supports `dev_accuracy_min`,
+    `dev_family_min`, `dev_ratio_limit`.
+  - `scripts/probe_frozen_rm.py` (dev-only frozen H2 + S2 NLL combination probe),
+    `scripts/select_reciped.py`, `configs/recipeD-rm-d{1..4}.yaml`,
+    `configs/recipeD-ppo.yaml` (unused, gate closed), `tests/test_reciped.py`.
+
+### Results (GB10, bf16 autocast, fp32 loss, seed 1234)
+
+- Frozen probe: H2 dev 0.9220, S2 mean NLL 0.9190, 5-fold CV combination **0.9320**
+  (full-dev optimistic 0.9430) vs required 0.9735 → frozen route closed.
+- RM D4 (unfreeze all 8 blocks, lr 1e-5, anchor λ 0.50): dev 0.9600, ratio 1.0078,
+  held-out **0.9665** (shuffle .997 / swap .926 / truncated 1.000 / wrong_story .910);
+  pair loss 0.954929, val bpb 0.402107, length 1.072×/0.977×, checklist **11/12**.
+  **RM bar not met** (accuracy 0.0070 below 0.9735; checklist one item short); PPO
+  gated off. D1/D2 (unfreeze 1/2 blocks) not eligible on wrong_story <0.70.
+
+Reports: `reports/2026-12-25-frozen-rm-probe.md`, `reports/2026-12-25-recipeD-grid.md`,
+`reports/2026-12-25-recipeD-rm.md`.
+
 ## v0.6.0 — 2026-12-25
 
 ### Features
