@@ -247,6 +247,23 @@ lr 1e-5, 3–4 epochs; dev gate acc ≥0.95 / families ≥0.70 / dev SFT ratio �
 
 Reports: `reports/2026-12-25-recipeE-grid.md`, `reports/2026-12-25-recipeE-rm.md`.
 
+## Phase 3.5 (v0.9.0) — Recipe F: lower anchor / higher lr (RM 0.97225, 0.00125 short)
+
+Pre-registered PLAN §15.19; full 8-block unfreeze + linear head + SFT anchor, 3 epochs,
+lr 1e-5 or 1.5e-5, λ 0.10–0.20; dev gate acc ≥0.95 / families ≥0.70 / ratio ≤1.03.
+
+- Grid: F1 λ0.10 lr1e-5 dev 0.9635; F2 λ0.15 lr1e-5 0.9650; F3 λ0.10 lr1.5e-5
+  0.9655; **F4 λ0.20 lr1.5e-5 dev 0.9680, ratio 1.0114 (selected)**; all eligible.
+- F4 held-out: **0.97225** (shuffle .997 / swap .929 / truncated 1.000 / wrong_story
+  .9433); required ≥0.9735 → fail by **0.00125**. Retention: pair loss .958391,
+  bpb .405161 (pass, close to 0.405990), checklist **11/12 fail**, length 1.091×/.978×
+  pass → retention_met false; **RM bar not met** (accuracy and checklist). PPO stays
+  gated off.
+- New configs `configs/recipeF-rm-f{1..4}.yaml`, `configs/recipeF-ppo.yaml` (unused),
+  `scripts/select_recipeF.py`, `tests/test_recipeF.py`.
+
+Reports: `reports/2026-12-25-recipeF-grid.md`, `reports/2026-12-25-recipeF-rm.md`.
+
 ## License
 
 MIT — see `LICENSE`. Dataset: TinyStories family, CDLA-Sharing-1.0 (attribution required).
