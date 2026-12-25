@@ -22,6 +22,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import yaml
 
+from tinyllm.anchor import SFTAnchor, load_dev_baseline
 from tinyllm.config import Config
 from tinyllm.data import TokenizedSplit
 from tinyllm.lr import lr_at
@@ -144,6 +145,22 @@ class RewardModel(nn.Module):
         if self.head_type == "linear":
             return self.head(vec).squeeze(-1)
         return self.mlp(vec).squeeze(-1)
+
+
+def configure_trainable(
+    model: RewardModel, *, freeze_backbone: bool = False, unfreeze_last_n: int = 0
+) -> int:
+    """Freeze the backbone, then optionally unfreeze the last n transformer blocks."""
+    if not freeze_backbone:
+        return 0
+    for p in model.llama.parameters():
+        p.requires_grad_(False)
+    n = min(max(int(unfreeze_last_n), 0), len(model.llama.blocks))
+    if n > 0:
+        for blk in model.llama.blocks[-n:]:
+            for p in blk.parameters():
+                p.requires_grad_(True)
+    return n
 
 
 def load_reward_model(
@@ -674,12 +691,39 @@ def _train_reward(args) -> int:
         print("WARNING: random init (no init_from)", flush=True)
 
     freeze_backbone = bool(rcfg.get("freeze_backbone", False))
+    unfreeze_last_n = int(rcfg.get("unfreeze_last_n", 0) or 0)
     if freeze_backbone:
-        for p in model.llama.parameters():
-            p.requires_grad_(False)
+        n_unfrozen = configure_trainable(
+            model, freeze_backbone=True, unfreeze_last_n=unfreeze_last_n
+        )
+        if n_unfrozen > 0:
+            print(f"UNFREEZE_LAST_N {n_unfrozen} blocks unfrozen", flush=True)
         print(
-            "FREEZE_BACKBONE True: training reward head only "
-            f"({sum(p.numel() for p in model.parameters() if p.requires_grad)} trainable params)",
+            "FREEZE_BACKBONE True: training reward head "
+            + (f"+ last {n_unfrozen} blocks " if n_unfrozen else "only ")
+            + f"({sum(p.numel() for p in model.parameters() if p.requires_grad)} trainable params)",
+            flush=True,
+        )
+    anchor_weight = float(rcfg.get("anchor_weight", 0.0) or 0.0)
+    anchor_file = rcfg.get("anchor_file") if anchor_weight > 0 else None
+    anchor_batch = int(rcfg.get("anchor_batch", 8))
+    anchor_seed = int(rcfg.get("anchor_seed", cfg.train.seed))
+    anchor_sha = None
+    anchor = None
+    if anchor_file:
+        apath = Path(anchor_file)
+        if not apath.exists():
+            raise SystemExit(f"{apath} missing for anchor")
+        anchor = SFTAnchor(
+            apath,
+            tok,
+            block_size=cfg.train.block_size,
+            batch_size=anchor_batch,
+            seed=anchor_seed,
+        )
+        anchor_sha = sha256_file(apath)
+        print(
+            f"ANCHOR {apath} pairs={len(anchor.pairs)} weight={anchor_weight} batch={anchor_batch}",
             flush=True,
         )
 
@@ -762,7 +806,15 @@ def _train_reward(args) -> int:
             scores = model.score(x, labels)
         scores = scores.float()
         r_w, r_l = scores[: len(idx)], scores[len(idx) :]
-        loss = F.softplus(-(r_w - r_l)).mean()
+        bt_loss = F.softplus(-(r_w - r_l)).mean()
+        anchor_loss_val = None
+        loss = bt_loss
+        if anchor is not None:
+            ax, al = anchor.next_batch(device)
+            with ctx:
+                _, aloss, _ = model.llama(ax, labels=al)
+            loss = bt_loss + anchor_weight * aloss.float()
+            anchor_loss_val = float(aloss.detach())
         if use_scaler:
             scaler.scale(loss).backward()
             scaler.unscale_(optimizer)
@@ -785,9 +837,12 @@ def _train_reward(args) -> int:
             "step": step,
             "lr": lr,
             "loss": lv,
+            "bt_loss": float(bt_loss.detach()),
             "grad_norm": grad_norm,
             "margin": float((r_w - r_l).mean().detach()),
         }
+        if anchor_loss_val is not None:
+            row["anchor_loss"] = anchor_loss_val
         if (step + 1) % eval_interval == 0 or step == total_steps - 1:
             eval_pairs = dev_pairs if dev_pairs else heldout_pairs
             with torch.no_grad():
@@ -821,6 +876,39 @@ def _train_reward(args) -> int:
                 device=device,
             )
         dev_metrics = pref_metrics(c, r, [p["family"] for p in dev_pairs])
+        dev_sft_loss = None
+        dev_ratio = None
+        d_s2 = None
+        sft_dev_file = Path(
+            rcfg.get("sft_dev_file", "data/processed/sft_dev_100k.jsonl")
+        )
+        if sft_dev_file.exists():
+            with torch.no_grad():
+                dev_sft = evaluate_pairs(
+                    model.llama,
+                    tok,
+                    load_pairs(sft_dev_file),
+                    block_size=cfg.train.block_size,
+                    batch_size=int(rcfg.get("eval_batch_size", 64)),
+                    device=device,
+                )
+            dev_sft_loss = dev_sft["loss"]
+            db_path = Path(args.dev_baseline_json)
+            if db_path.exists():
+                d_s2 = float(load_dev_baseline(db_path)["s2_dev_sft_pair_loss"])
+                dev_ratio = dev_sft_loss / d_s2
+        dev_acc_min = float(rcfg.get("dev_accuracy_min", 0.70))
+        dev_family_min = float(rcfg.get("dev_family_min", 0.60))
+        dev_ratio_limit = float(rcfg.get("dev_ratio_limit", 0.0) or 0.0)
+        eligible_target = bool(
+            dev_metrics["accuracy"] >= dev_acc_min
+            and all(v["accuracy"] >= dev_family_min for v in dev_metrics["families"].values())
+        )
+        eligible_ret = (
+            True
+            if dev_ratio_limit <= 0
+            else bool(dev_ratio is not None and dev_ratio <= dev_ratio_limit)
+        )
         result = {
             "mode": "dev-only",
             "steps": total_steps,
@@ -829,12 +917,21 @@ def _train_reward(args) -> int:
             "loss_mean": float(np.mean(losses)),
             "train_wall_s": train_wall,
             "freeze_backbone": freeze_backbone,
+            "unfreeze_last_n": unfreeze_last_n,
             "reward_head": model.head_meta(),
+            "anchor_weight": anchor_weight,
+            "anchor_file": str(anchor_file) if anchor_file else None,
+            "anchor_batch": anchor_batch,
             "dev": dev_metrics,
-            "eligible": bool(
-                dev_metrics["accuracy"] >= 0.70
-                and all(v["accuracy"] >= 0.60 for v in dev_metrics["families"].values())
-            ),
+            "dev_sft_loss": dev_sft_loss,
+            "dev_baseline_s2_loss": d_s2,
+            "dev_sft_loss_ratio": dev_ratio,
+            "dev_accuracy_min": dev_acc_min,
+            "dev_family_min": dev_family_min,
+            "dev_ratio_limit": dev_ratio_limit,
+            "eligible_target": eligible_target,
+            "eligible_retention": eligible_ret,
+            "eligible": bool(eligible_target and eligible_ret),
         }
         (out_dir / "metrics.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         print(
@@ -849,6 +946,9 @@ def _train_reward(args) -> int:
                     "head_type": head_type,
                     "pool": pool,
                     "head_hidden": head_hidden,
+                    "unfreeze_last_n": unfreeze_last_n,
+                    "anchor_weight": anchor_weight,
+                    "dev_sft_loss_ratio": dev_ratio,
                     "train_wall_s": train_wall,
                 }
             ),
@@ -869,7 +969,12 @@ def _train_reward(args) -> int:
             "train_file_sha256": sha256_file(train_file),
             "kind": "reward-model",
             "freeze_backbone": freeze_backbone,
+            "unfreeze_last_n": unfreeze_last_n,
             "reward_head": model.head_meta(),
+            "anchor_weight": anchor_weight,
+            "anchor_file": str(anchor_file) if anchor_file else None,
+            "anchor_file_sha256": anchor_sha,
+            "anchor_batch": anchor_batch,
         },
     )
     (out_dir / "config.yaml").write_text(config_path.read_text(encoding="utf-8"), encoding="utf-8")
@@ -933,7 +1038,12 @@ def _train_reward(args) -> int:
         "baselines": baselines,
         "length_spearman": len_corr,
         "freeze_backbone": freeze_backbone,
+        "unfreeze_last_n": unfreeze_last_n,
         "reward_head": model.head_meta(),
+        "anchor_weight": anchor_weight,
+        "anchor_file": str(anchor_file) if anchor_file else None,
+        "anchor_file_sha256": anchor_sha,
+        "anchor_batch": anchor_batch,
         "bar": rm_bar,
     }
     (out_dir / "metrics.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
@@ -960,7 +1070,11 @@ def _train_reward(args) -> int:
             "warmup_iters": cfg.train.warmup_iters,
             "train_wall_s": round(train_wall, 1),
             "freeze_backbone": freeze_backbone,
-            "loss": "Bradley-Terry -log sigmoid(r_chosen - r_rejected)",
+            "unfreeze_last_n": unfreeze_last_n,
+            "anchor_weight": anchor_weight,
+            "anchor_file": str(anchor_file) if anchor_file else None,
+            "anchor_batch": anchor_batch,
+            "loss": "Bradley-Terry -log sigmoid(r_chosen - r_rejected) + anchor_weight * SFT CE",
             "reward_head": f"{head_type} pool={pool} head_hidden={head_hidden}",
         },
     )
@@ -1298,6 +1412,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--ckpt", default=None)
     ap.add_argument("--baseline-json", default=None)
+    ap.add_argument(
+        "--dev-baseline-json",
+        default="runs/2026-12-25-recipeB-baselines/dev_baseline.json",
+    )
     ap.add_argument("--out-json", default=None)
     args = ap.parse_args(argv)
     if args.baseline_only:
