@@ -22,6 +22,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from tinyllm.anchor import SFTAnchor, load_dev_baseline, validate_sft_file
 from tinyllm.lr import lr_at
 from tinyllm.model import Llama
 from tinyllm.reward import (
@@ -33,7 +34,7 @@ from tinyllm.reward import (
     sft_retention,
     write_md_report,
 )
-from tinyllm.sft import prompt_ids, template_sha256
+from tinyllm.sft import evaluate_pairs, prompt_ids, template_sha256
 from tinyllm.tokenizer import EOS_ID, Tokenizer, sha256_file
 from tinyllm.train import (
     autocast_policy,
@@ -275,6 +276,8 @@ def train_grpo(
     device: torch.device,
     out_dir: Path,
     max_steps: int | None = None,
+    anchor: SFTAnchor | None = None,
+    anchor_weight: float = 0.0,
 ) -> dict:
     optimizer = build_optimizer(policy, cfg)
     total_steps = int(max_steps or cfg.train.iters)
@@ -345,6 +348,7 @@ def train_grpo(
         stats = {"pg_loss": 0.0, "kl": 0.0, "clip_frac": 0.0, "tokens": 0}
         loss_val = 0.0
         grad_norm = 0.0
+        anchor_loss_val = None
         if records:
             x, labels, _ = _build_loss_batch(records, pad_id=0)
             x = x.to(device)
@@ -369,6 +373,18 @@ def train_grpo(
                 dtype=dtype,
                 device=device,
             )
+            anchor_loss_val = None
+            if anchor is not None:
+                ax, al = anchor.next_batch(device)
+                actx = (
+                    torch.autocast(device.type, dtype=dtype)
+                    if dtype is not None
+                    else contextlib.nullcontext()
+                )
+                with actx:
+                    _, anchor_loss, _ = policy(ax, labels=al)
+                anchor_loss_val = float(anchor_loss.detach())
+                loss = loss + anchor_weight * anchor_loss.float()
             if use_scaler:
                 scaler.scale(loss).backward()
                 scaler.unscale_(optimizer)
@@ -403,6 +419,8 @@ def train_grpo(
             "kl": stats["kl"],
             "pg_loss": stats["pg_loss"],
             "clip_frac": stats["clip_frac"],
+            "anchor_loss": anchor_loss_val,
+            "anchor_weight": anchor_weight,
             "grad_norm": grad_norm,
         }
         if step == 0 or (step + 1) % max(1, cfg.train.log_interval) == 0 or step == total_steps - 1:
@@ -452,7 +470,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--init-from", default=None)
     ap.add_argument("--report", default=None)
     ap.add_argument("--baseline-json", default=None)
+    ap.add_argument(
+        "--dev-baseline-json", default="runs/2026-12-25-recipeB-baselines/dev_baseline.json"
+    )
     ap.add_argument("--out-json", default=None)
+    ap.add_argument(
+        "--dev-only",
+        action="store_true",
+        help="Recipe B tuning mode: train on train, report dev target + SFT dev loss only",
+    )
     ap.add_argument("--max-steps", type=int, default=None)
     ap.add_argument(
         "--timing-only",
@@ -483,6 +509,8 @@ def main(argv: list[str] | None = None) -> int:
         "heldout": Path(gcfg["heldout_file"]),
     }
     for split, f in files.items():
+        if args.dev_only and split == "heldout":
+            continue
         if not f.exists():
             raise SystemExit(f"{f} missing: run scripts/build_rl_data.py")
     device = args.device
@@ -604,8 +632,42 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     train_items = _load_split(manifest, data_dir, "train", files["train"])
-    held_items = _load_split(manifest, data_dir, "heldout", files["heldout"])
+    held_items = (
+        [] if args.dev_only else _load_split(manifest, data_dir, "heldout", files["heldout"])
+    )
     dev_items = _load_split(manifest, data_dir, "dev", files["dev"])
+    anchor_weight = float(gcfg.get("anchor_weight", 0.0) or 0.0)
+    anchor_batch = int(gcfg.get("anchor_batch", 8))
+    anchor_seed = int(gcfg.get("anchor_seed", cfg.train.seed))
+    dev_sft_path = Path("data/processed/sft_dev_100k.jsonl")
+    if not dev_sft_path.exists():
+        raise SystemExit(f"{dev_sft_path} missing")
+    dev_sft_info = validate_sft_file(manifest, "dev", dev_sft_path)
+    if sha256_file(dev_sft_path) != dev_sft_info["sha256"]:
+        raise SystemExit(f"{dev_sft_path}: sha256 differs from manifest")
+    dev_sft_pairs = load_pairs(dev_sft_path)
+    anchor_path = None
+    anchor_sha = None
+    anchor = None
+    if anchor_weight > 0.0:
+        anchor_path = Path(gcfg["anchor_file"])
+        if not anchor_path.exists():
+            raise SystemExit(f"{anchor_path} missing")
+        ainfo = validate_sft_file(manifest, "train", anchor_path)
+        anchor_sha = sha256_file(anchor_path)
+        if anchor_sha != ainfo["sha256"]:
+            raise SystemExit(f"{anchor_path}: sha256 differs from manifest")
+        anchor = SFTAnchor(
+            anchor_path,
+            tok,
+            block_size=cfg.train.block_size,
+            batch_size=anchor_batch,
+            seed=anchor_seed,
+        )
+        print(
+            f"ANCHOR {anchor_path} pairs={len(anchor)} weight={anchor_weight} batch={anchor_batch}",
+            flush=True,
+        )
     out_dir = Path(args.out_dir) if args.out_dir else Path("runs") / cfg.name
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -641,12 +703,92 @@ def main(argv: list[str] | None = None) -> int:
         device=device,
         out_dir=out_dir,
         max_steps=args.max_steps,
+        anchor=anchor,
+        anchor_weight=anchor_weight,
     )
     if args.timing_only:
         print(
             f"GRPO_PROBE steps={stats['steps']} wall_s={stats['train_wall_s']:.1f} "
             f"steps_with_gradient={stats['steps_with_gradient']} "
             f"mean_reward={stats['mean_reward_mean']:.4f}"
+        )
+        return 0
+    if args.dev_only:
+        recipeb_dev_baseline = None
+        dbp = Path(args.dev_baseline_json)
+        if dbp.exists():
+            recipeb_dev_baseline = load_dev_baseline(dbp)
+        else:
+            raise SystemExit(f"{dbp} missing: run scripts/diagnose_phase3.py first")
+        policy.eval()
+        dev_g = evaluate_prompts(
+            policy,
+            tok,
+            dev_items,
+            mode="greedy",
+            max_new_tokens=int(gcfg["max_new_tokens"]),
+            device=device,
+        )
+        dev_sft = evaluate_pairs(
+            policy,
+            tok,
+            dev_sft_pairs,
+            block_size=cfg.train.block_size,
+            batch_size=64,
+            device=device,
+        )
+        d_s2 = float(recipeb_dev_baseline["s2_dev_sft_pair_loss"])
+        dev_ratio = dev_sft["loss"] / d_s2
+        base_fams = (baseline or {}).get("dev_greedy", {}).get("families", {})
+        active = ["subject", "two_subjects", "target_word"]
+        if not all(f in base_fams for f in active):
+            raise SystemExit("baseline JSON lacks dev_greedy families; pass --baseline-json")
+        improved = [
+            f
+            for f in active
+            if dev_g["families"].get(f, {}).get("pass_rate", 0.0)
+            >= base_fams[f]["pass_rate"] + 0.10
+        ]
+        mean_active = float(
+            np.mean([dev_g["families"].get(f, {}).get("pass_rate", 0.0) for f in active])
+        )
+        eligible_target = len(improved) >= 2
+        eligible_ret = dev_ratio <= 1.05
+        eligible = bool(eligible_target and eligible_ret)
+        result = {
+            "mode": "dev-only",
+            "steps": stats["steps"],
+            "steps_with_gradient": stats["steps_with_gradient"],
+            "train_wall_s": stats["train_wall_s"],
+            "mean_reward_mean": stats["mean_reward_mean"],
+            "flat_group_fraction_mean": stats["flat_group_fraction_mean"],
+            "anchor_weight": anchor_weight,
+            "anchor_file": str(anchor_path) if anchor_path else None,
+            "anchor_file_sha256": anchor_sha,
+            "anchor_batch": anchor_batch,
+            "dev_greedy": dev_g,
+            "dev_sft_loss": dev_sft["loss"],
+            "dev_baseline_s2_loss": d_s2,
+            "dev_sft_loss_ratio": dev_ratio,
+            "improved_families": improved,
+            "mean_active_pass": mean_active,
+            "eligible_target": eligible_target,
+            "eligible_retention": eligible_ret,
+            "eligible": eligible,
+        }
+        (out_dir / "metrics.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+        print(
+            "RECIPE_B_GRPO_DEV "
+            + json.dumps(
+                {
+                    "mean_active_pass": mean_active,
+                    "improved": improved,
+                    "dev_sft_loss_ratio": dev_ratio,
+                    "eligible": eligible,
+                    "train_wall_s": stats["train_wall_s"],
+                }
+            ),
+            flush=True,
         )
         return 0
     ckpt_path = out_dir / "ckpt.pt"
@@ -748,6 +890,19 @@ def main(argv: list[str] | None = None) -> int:
             and baseline is not None
         ),
     }
+    dev_sft = evaluate_pairs(
+        policy,
+        tok,
+        dev_sft_pairs,
+        block_size=cfg.train.block_size,
+        batch_size=64,
+        device=device,
+    )
+    d_s2 = None
+    dbp = Path(args.dev_baseline_json)
+    if dbp.exists():
+        d_s2 = float(load_dev_baseline(dbp)["s2_dev_sft_pair_loss"])
+    dev_ratio = (dev_sft["loss"] / d_s2) if d_s2 else None
     result = {
         "train": stats,
         "dev_greedy": dev_g,
@@ -758,6 +913,13 @@ def main(argv: list[str] | None = None) -> int:
         "retention": ret_public,
         "length_checks": length_ok,
         "bar": bar,
+        "anchor_weight": anchor_weight,
+        "anchor_file": str(anchor_path) if anchor_path else None,
+        "anchor_file_sha256": anchor_sha,
+        "anchor_batch": anchor_batch,
+        "dev_sft_loss": dev_sft["loss"],
+        "dev_baseline_s2_loss": d_s2,
+        "dev_sft_loss_ratio": dev_ratio,
     }
     (out_dir / "metrics.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
 
@@ -788,6 +950,12 @@ def main(argv: list[str] | None = None) -> int:
             "max_new_tokens": int(gcfg["max_new_tokens"]),
             "kl_coef": float(gcfg["kl_coef"]),
             "clip_eps": float(gcfg["clip_eps"]),
+            "anchor_weight": anchor_weight,
+            "anchor_file": str(anchor_path) if anchor_path else None,
+            "anchor_file_sha256": anchor_sha,
+            "anchor_batch": anchor_batch,
+            "dev_sft_loss": round(dev_sft["loss"], 6),
+            "dev_sft_loss_ratio": round(dev_ratio, 6) if dev_ratio else None,
             "lr": cfg.train.lr,
             "warmup_iters": cfg.train.warmup_iters,
             "seed": cfg.train.seed,

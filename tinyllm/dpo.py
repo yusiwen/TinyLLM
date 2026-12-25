@@ -24,6 +24,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from tinyllm.anchor import SFTAnchor, load_dev_baseline, validate_sft_file
 from tinyllm.lr import lr_at
 from tinyllm.model import Llama
 from tinyllm.reward import (
@@ -37,7 +38,7 @@ from tinyllm.reward import (
     sft_retention,
     write_md_report,
 )
-from tinyllm.sft import epoch_batches, template_sha256
+from tinyllm.sft import epoch_batches, evaluate_pairs, template_sha256
 from tinyllm.tokenizer import Tokenizer, sha256_file
 from tinyllm.train import (
     autocast_policy,
@@ -149,6 +150,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--init-from", default=None)
     ap.add_argument("--report", default=None)
     ap.add_argument("--baseline-json", default=None)
+    ap.add_argument(
+        "--dev-baseline-json", default="runs/2026-12-25-recipeB-baselines/dev_baseline.json"
+    )
+    ap.add_argument(
+        "--dev-only",
+        action="store_true",
+        help="Recipe B tuning mode: train on train, report dev target + SFT dev loss only",
+    )
     ap.add_argument("--max-steps", type=int, default=None)
     args = ap.parse_args(argv)
 
@@ -163,7 +172,10 @@ def main(argv: list[str] | None = None) -> int:
     train_file = Path(dcfg["train_file"])
     dev_file = Path(dcfg["dev_file"])
     heldout_file = Path(dcfg["heldout_file"])
-    for part, f in (("train", train_file), ("dev", dev_file), ("heldout", heldout_file)):
+    parts = [("train", train_file), ("dev", dev_file)]
+    if not args.dev_only:
+        parts.append(("heldout", heldout_file))
+    for part, f in parts:
         if not f.exists():
             raise SystemExit(f"{f} missing: run scripts/build_pref_data.py")
         info = _manifest_entry(manifest, "pref", part, f)
@@ -171,9 +183,29 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"{f}: missing/incorrect manifest pref record")
     train_pairs = load_pairs(train_file)
     dev_pairs = load_pairs(dev_file)
-    heldout_pairs = load_pairs(heldout_file)
+    heldout_pairs = [] if args.dev_only else load_pairs(heldout_file)
     beta = float(dcfg.get("beta", 0.1))
     dev_batch = int(dcfg.get("eval_batch_size", 64))
+    anchor_weight = float(dcfg.get("anchor_weight", 0.0) or 0.0)
+    anchor_batch = int(dcfg.get("anchor_batch", 8))
+    anchor_seed = int(dcfg.get("anchor_seed", cfg.train.seed))
+    dev_sft_path = Path("data/processed/sft_dev_100k.jsonl")
+    if not dev_sft_path.exists():
+        raise SystemExit(f"{dev_sft_path} missing")
+    dev_sft_info = validate_sft_file(manifest, "dev", dev_sft_path)
+    if sha256_file(dev_sft_path) != dev_sft_info["sha256"]:
+        raise SystemExit(f"{dev_sft_path}: sha256 differs from manifest")
+    dev_sft_pairs = load_pairs(dev_sft_path)
+    anchor_path = None
+    anchor_sha = None
+    if anchor_weight > 0.0:
+        anchor_path = Path(dcfg["anchor_file"])
+        if not anchor_path.exists():
+            raise SystemExit(f"{anchor_path} missing")
+        ainfo = validate_sft_file(manifest, "train", anchor_path)
+        anchor_sha = sha256_file(anchor_path)
+        if anchor_sha != ainfo["sha256"]:
+            raise SystemExit(f"{anchor_path}: sha256 differs from manifest")
 
     device = args.device
     if device == "auto":
@@ -209,14 +241,16 @@ def main(argv: list[str] | None = None) -> int:
     ref_dev_w, ref_dev_l = precompute_logps(
         ref, tok, dev_pairs, block_size=cfg.train.block_size, batch_size=dev_batch, device=device
     )
-    ref_held_w, ref_held_l = precompute_logps(
-        ref,
-        tok,
-        heldout_pairs,
-        block_size=cfg.train.block_size,
-        batch_size=dev_batch,
-        device=device,
-    )
+    ref_held_w = ref_held_l = None
+    if not args.dev_only:
+        ref_held_w, ref_held_l = precompute_logps(
+            ref,
+            tok,
+            heldout_pairs,
+            block_size=cfg.train.block_size,
+            batch_size=dev_batch,
+            device=device,
+        )
     ref_wall = time.perf_counter() - t_ref
     print(f"reference log-probs done in {ref_wall:.1f}s", flush=True)
 
@@ -225,6 +259,25 @@ def main(argv: list[str] | None = None) -> int:
         bpath = Path(args.baseline_json)
         if bpath.exists():
             baseline_json = json.loads(bpath.read_text(encoding="utf-8"))
+    dev_baseline = None
+    dev_baseline_path = Path(args.dev_baseline_json)
+    if dev_baseline_path.exists():
+        dev_baseline = load_dev_baseline(dev_baseline_path)
+    elif args.dev_only:
+        raise SystemExit(f"{dev_baseline_path} missing: run scripts/diagnose_phase3.py first")
+    anchor = None
+    if anchor_weight > 0.0:
+        anchor = SFTAnchor(
+            anchor_path,
+            tok,
+            block_size=cfg.train.block_size,
+            batch_size=anchor_batch,
+            seed=anchor_seed,
+        )
+        print(
+            f"ANCHOR {anchor_path} pairs={len(anchor)} weight={anchor_weight} batch={anchor_batch}",
+            flush=True,
+        )
 
     optimizer = build_optimizer(policy, cfg)
     total_steps = int(args.max_steps or cfg.train.iters)
@@ -277,6 +330,14 @@ def main(argv: list[str] | None = None) -> int:
             - (lp_l - torch.tensor(ref_train_l[idx], device=device))
         )
         loss = -F.logsigmoid(logits).mean()
+        dpo_loss_val = float(loss.detach())
+        anchor_loss_val = None
+        if anchor is not None:
+            ax, al = anchor.next_batch(device)
+            with ctx:
+                _, anchor_loss, _ = policy(ax, labels=al)
+            anchor_loss_val = float(anchor_loss.detach())
+            loss = loss + anchor_weight * anchor_loss.float()
         if use_scaler:
             scaler.scale(loss).backward()
             scaler.unscale_(optimizer)
@@ -301,6 +362,9 @@ def main(argv: list[str] | None = None) -> int:
             "step": step,
             "lr": lr,
             "loss": lv,
+            "dpo_loss": dpo_loss_val,
+            "anchor_loss": anchor_loss_val,
+            "anchor_weight": anchor_weight,
             "grad_norm": grad_norm,
             "batch_implicit_accuracy": wins,
             "implicit_margin": float(logits.detach().mean()),
@@ -328,6 +392,67 @@ def main(argv: list[str] | None = None) -> int:
             log_f.flush()
     log_f.close()
     train_wall = time.perf_counter() - t_start
+
+    dev_sft = evaluate_pairs(
+        policy,
+        tok,
+        dev_sft_pairs,
+        block_size=cfg.train.block_size,
+        batch_size=dev_batch,
+        device=device,
+    )
+    d_s2 = float(dev_baseline["s2_dev_sft_pair_loss"]) if dev_baseline else None
+    dev_ratio = (dev_sft["loss"] / d_s2) if d_s2 else None
+    if args.dev_only:
+        dev_target = _evaluate_dpo(
+            policy,
+            tok,
+            dev_pairs,
+            ref_dev_w,
+            ref_dev_l,
+            block_size=cfg.train.block_size,
+            batch_size=dev_batch,
+            device=device,
+            beta=beta,
+        )
+        eligible_target = dev_target["implicit_accuracy"] >= 0.65
+        eligible_ret = dev_ratio is not None and dev_ratio <= 1.05
+        eligible = bool(eligible_target and eligible_ret)
+        result = {
+            "mode": "dev-only",
+            "steps": total_steps,
+            "first_loss": losses[0],
+            "final_loss": losses[-1],
+            "loss_mean": float(np.mean(losses)),
+            "train_wall_s": train_wall,
+            "ref_precompute_wall_s": ref_wall,
+            "anchor_weight": anchor_weight,
+            "anchor_file": str(anchor_path) if anchor_path else None,
+            "anchor_file_sha256": anchor_sha,
+            "anchor_batch": anchor_batch,
+            "dev": dev_target,
+            "dev_sft_loss": dev_sft["loss"],
+            "dev_baseline_s2_loss": d_s2,
+            "dev_sft_loss_ratio": dev_ratio,
+            "eligible_target": eligible_target,
+            "eligible_retention": eligible_ret,
+            "eligible": eligible,
+        }
+        (out_dir / "metrics.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+        print(
+            "RECIPE_B_DPO_DEV "
+            + json.dumps(
+                {
+                    "dev_implicit_acc": dev_target["implicit_accuracy"],
+                    "dev_sft_loss": dev_sft["loss"],
+                    "dev_sft_loss_ratio": dev_ratio,
+                    "eligible": eligible,
+                    "train_wall_s": train_wall,
+                }
+            ),
+            flush=True,
+        )
+        return 0
 
     ckpt_path = out_dir / "ckpt.pt"
     save_checkpoint(
@@ -389,6 +514,13 @@ def main(argv: list[str] | None = None) -> int:
         "retention": ret_public,
         "length_checks": len_checks,
         "bar": bar,
+        "anchor_weight": anchor_weight,
+        "anchor_file": str(anchor_path) if anchor_path else None,
+        "anchor_file_sha256": anchor_sha,
+        "anchor_batch": anchor_batch,
+        "dev_sft_loss": dev_sft["loss"],
+        "dev_baseline_s2_loss": d_s2,
+        "dev_sft_loss_ratio": dev_ratio,
     }
     (out_dir / "metrics.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
 
@@ -415,6 +547,12 @@ def main(argv: list[str] | None = None) -> int:
             "lr": cfg.train.lr,
             "warmup_iters": cfg.train.warmup_iters,
             "beta": beta,
+            "anchor_weight": anchor_weight,
+            "anchor_file": str(anchor_path) if anchor_path else None,
+            "anchor_file_sha256": anchor_sha,
+            "anchor_batch": anchor_batch,
+            "dev_sft_loss": round(dev_sft["loss"], 6),
+            "dev_sft_loss_ratio": round(dev_ratio, 6) if dev_ratio else None,
             "reference_logp_precompute": "yes (frozen reference, response-token sums, incl. EOS)",
             "ref_precompute_wall_s": round(ref_wall, 1),
             "train_wall_s": round(train_wall, 1),

@@ -566,14 +566,16 @@ def _train_reward(args) -> int:
     train_file = Path(rcfg["train_file"])
     heldout_file = Path(rcfg["heldout_file"])
     dev_file = Path(rcfg.get("dev_file", "")) if rcfg.get("dev_file") else None
-    for f in (train_file, heldout_file, *([dev_file] if dev_file else [])):
+    required = [train_file, *([dev_file] if dev_file else [])]
+    if not args.dev_only:
+        required.append(heldout_file)
+    for f in required:
         if not f.exists():
             raise SystemExit(f"{f} missing: run scripts/build_pref_data.py")
-    for block_part, f in (
-        ("train", train_file),
-        ("heldout", heldout_file),
-        ("dev", dev_file) if dev_file else ("dev", None),
-    ):
+    records = [("train", train_file), ("dev", dev_file)] + (
+        [("heldout", heldout_file)] if not args.dev_only else []
+    )
+    for block_part, f in records:
         if f is None:
             continue
         info = _manifest_entry(manifest, "pref", block_part, f)
@@ -583,7 +585,7 @@ def _train_reward(args) -> int:
             raise SystemExit(f"{f}: sha256 differs from manifest")
     train_pairs = load_pairs(train_file)
     dev_pairs = load_pairs(dev_file) if dev_file else []
-    heldout_pairs = load_pairs(heldout_file)
+    heldout_pairs = [] if args.dev_only else load_pairs(heldout_file)
 
     device = args.device
     if device == "auto":
@@ -605,33 +607,48 @@ def _train_reward(args) -> int:
         init_sha = None
         print("WARNING: random init (no init_from)", flush=True)
 
+    freeze_backbone = bool(rcfg.get("freeze_backbone", False))
+    if freeze_backbone:
+        for p in model.llama.parameters():
+            p.requires_grad_(False)
+        print(
+            "FREEZE_BACKBONE True: training scalar head only "
+            f"({sum(p.numel() for p in model.parameters() if p.requires_grad)} trainable params)",
+            flush=True,
+        )
+
     # Non-learned baselines + S2 likelihood baseline before training starts
     families = [p["family"] for p in heldout_pairs]
-    len_c, len_r = length_heuristic(heldout_pairs)
-    ov_c, ov_r = overlap_heuristic(heldout_pairs)
-    with torch.no_grad():
-        nll_c, nll_r = evaluate_pref_pairs(
-            model.llama,
-            tok,
-            heldout_pairs,
-            block_size=cfg.train.block_size,
-            batch_size=int(rcfg.get("eval_batch_size", 64)),
-            device=device,
-            is_reward=False,
+    if not args.dev_only:
+        len_c, len_r = length_heuristic(heldout_pairs)
+        ov_c, ov_r = overlap_heuristic(heldout_pairs)
+        with torch.no_grad():
+            nll_c, nll_r = evaluate_pref_pairs(
+                model.llama,
+                tok,
+                heldout_pairs,
+                block_size=cfg.train.block_size,
+                batch_size=int(rcfg.get("eval_batch_size", 64)),
+                device=device,
+                is_reward=False,
+            )
+        baselines = {
+            "random": 0.5,
+            "length": pref_metrics(len_c, len_r, families),
+            "subject_overlap": pref_metrics(ov_c, ov_r, families),
+            "s2_mean_nll": pref_metrics(nll_c, nll_r, families),
+        }
+        print(
+            "BASELINES "
+            + json.dumps(
+                {k: (v if isinstance(v, float) else v["accuracy"]) for k, v in baselines.items()}
+            ),
+            flush=True,
         )
-    baselines = {
-        "random": 0.5,
-        "length": pref_metrics(len_c, len_r, families),
-        "subject_overlap": pref_metrics(ov_c, ov_r, families),
-        "s2_mean_nll": pref_metrics(nll_c, nll_r, families),
-    }
-    print(
-        "BASELINES "
-        + json.dumps(
-            {k: (v if isinstance(v, float) else v["accuracy"]) for k, v in baselines.items()}
-        ),
-        flush=True,
-    )
+    else:
+        baselines = None
+        if not dev_pairs:
+            raise SystemExit("--dev-only needs reward.dev_file")
 
     optimizer = build_optimizer(model, cfg)
     total_steps = int(args.max_steps or cfg.train.iters)
@@ -726,6 +743,49 @@ def _train_reward(args) -> int:
     log_f.close()
     train_wall = time.perf_counter() - t_start
 
+    if args.dev_only:
+        model.eval()
+        with torch.no_grad():
+            c, r = evaluate_pref_pairs(
+                model,
+                tok,
+                dev_pairs,
+                block_size=cfg.train.block_size,
+                batch_size=int(rcfg.get("eval_batch_size", 64)),
+                device=device,
+            )
+        dev_metrics = pref_metrics(c, r, [p["family"] for p in dev_pairs])
+        result = {
+            "mode": "dev-only",
+            "steps": total_steps,
+            "first_loss": losses[0],
+            "final_loss": losses[-1],
+            "loss_mean": float(np.mean(losses)),
+            "train_wall_s": train_wall,
+            "freeze_backbone": freeze_backbone,
+            "dev": dev_metrics,
+            "eligible": bool(
+                dev_metrics["accuracy"] >= 0.70
+                and all(v["accuracy"] >= 0.60 for v in dev_metrics["families"].values())
+            ),
+        }
+        (out_dir / "metrics.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+        print(
+            "RECIPE_B_RM_DEV "
+            + json.dumps(
+                {
+                    "dev_accuracy": dev_metrics["accuracy"],
+                    "families": {
+                        f: round(v["accuracy"], 4) for f, v in dev_metrics["families"].items()
+                    },
+                    "eligible": result["eligible"],
+                    "train_wall_s": train_wall,
+                }
+            ),
+            flush=True,
+        )
+        return 0
+
     ckpt_path = out_dir / "ckpt.pt"
     save_reward_checkpoint(
         ckpt_path,
@@ -738,6 +798,7 @@ def _train_reward(args) -> int:
             "train_file": str(train_file),
             "train_file_sha256": sha256_file(train_file),
             "kind": "reward-model",
+            "freeze_backbone": freeze_backbone,
         },
     )
     (out_dir / "config.yaml").write_text(config_path.read_text(encoding="utf-8"), encoding="utf-8")
@@ -800,6 +861,7 @@ def _train_reward(args) -> int:
         "heldout": held_metrics,
         "baselines": baselines,
         "length_spearman": len_corr,
+        "freeze_backbone": freeze_backbone,
         "bar": rm_bar,
     }
     (out_dir / "metrics.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
@@ -825,6 +887,7 @@ def _train_reward(args) -> int:
             "lr": cfg.train.lr,
             "warmup_iters": cfg.train.warmup_iters,
             "train_wall_s": round(train_wall, 1),
+            "freeze_backbone": freeze_backbone,
             "loss": "Bradley-Terry -log sigmoid(r_chosen - r_rejected)",
             "reward_head": "final hidden state at response EOS -> Linear(d_model,1,bias=False)",
             "verifier_sha256": None,
@@ -1157,6 +1220,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-steps", type=int, default=None)
     ap.add_argument("--baseline-only", action="store_true")
     ap.add_argument("--eval-only", action="store_true")
+    ap.add_argument(
+        "--dev-only",
+        action="store_true",
+        help="Recipe B tuning mode: train and report dev pref metrics only",
+    )
     ap.add_argument("--ckpt", default=None)
     ap.add_argument("--baseline-json", default=None)
     ap.add_argument("--out-json", default=None)
