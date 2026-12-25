@@ -1,5 +1,40 @@
 # Changelog
 
+## v0.5.0 — 2026-12-25
+
+### Features
+
+- Recipe B retention-repair campaign (PLAN §15.15), additive to Phase 3:
+  - `tinyllm/anchor.py`: deterministic SFT replay anchor (`SFTAnchor`, masked response-token
+    CE via `sft.make_example`) and SFT dev/manifest helpers.
+  - `tinyllm/reward.py`: optional `reward.freeze_backbone: true` (head-only RM, 512 trainable
+    params) and `--dev-only` tuning mode.
+  - `tinyllm/dpo.py` / `tinyllm/grpo.py`: optional `anchor_file` / `anchor_weight` /
+    `anchor_batch` / `anchor_seed` and `--dev-only` selection mode; selected full runs still
+    use the unchanged §15.4 held-out ruler once.
+  - `scripts/diagnose_phase3.py` (P3.0 per-position diagnostic + S2 dev baseline),
+    `scripts/select_recipeb.py` (dev-grid selection), `configs/recipeB-*.yaml`,
+    `tests/test_recipeb.py`.
+
+### Results (GB10, bf16 autocast, fp32 loss, seed 1234)
+
+| arm | dev selection | full held-out / final | bar |
+|---|---|---|---|
+| RM (frozen backbone, head only) | R1 0.8675 / R2 0.8495; both `wrong_story` 0.513–0.530 < 0.60 | not run (negative on dev rule; held-out unread) | **not met** |
+| DPO | D3 (lr 1e-5, β 0.3, λ 0.25): dev implicit 0.9830, dev pair-loss ratio 1.0200 | implicit 0.9850; pair loss 0.968362; val bpb 0.405064; checklist 12/12; length 1.007×/0.961× | **met** |
+| GRPO + verifier | G2 (lr 2.5e-5, kl 0.1, λ 0.02): mean active dev pass 0.9533, dev ratio 1.0405 | held-out greedy 0.995 / 0.980 / 0.740 / 0.000; pair loss 0.983348 pass; val bpb 0.409588 fail | **not met** (only val bpb) |
+| PPO | gate requires RM + selected DPO + GRPO bars | not run | gated off |
+
+- P3.0 diagnostic (`sft_dev_100k`, S2 loss 0.912017): DPO +0.134 at all response positions,
+  EOS loss 0.438 → 1.799; GRPO +0.139 mostly mid/late positions, early/EOS improved.
+- Reported in `reports/2026-12-25-recipeB-diagnostic.md`, `2026-12-25-recipeB-grid.md`,
+  `2026-12-25-recipeB-dpo.md`, `2026-12-25-recipeB-grpo.md`.
+- Reading: DPO's retention miss is repairable at fixed thresholds (smaller lr + stronger β +
+  SFT anchor); GRPO repairs pair loss, checklist and length and hugely improves all three
+  active families, but val bpb remains 0.003598 over the pre-registered limit. Head-only
+  frozen RM loses `wrong_story` accuracy; PPO stays gated off. No post-hoc tuning; original
+  §15.14 reports and bars untouched.
+
 ## v0.4.0 — 2026-12-25
 
 ### Features

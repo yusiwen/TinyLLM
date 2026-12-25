@@ -77,7 +77,8 @@ See `reports/2026-05-06-compare.md` and `docs/data-migration.md`.
   (held-out pair loss 1.0638 vs 1.2469 base, −14.7 %); v0.3 completes D-26M's pretraining
   (2B tokens) and repeats the same SFT recipe, reaching held-out pair loss 0.947252 — 24.0 %
   below the C-11M base (the pre-registered bar) — story val bpb 0.397011 (+0.011021 vs its own
-  base), format checklist 12/12. v0.4 adds the Phase 3 preference/RL arms (see below); one seed.
+  base), format checklist 12/12. v0.4 adds Phase 3 preference/RL arms; v0.5 adds the Recipe B
+  retention-repair campaign (DPO passes; GRPO misses val bpb; frozen-head RM negative). One seed.
 - bpb is only comparable across tokenizers within the same era/val bytes; never compare raw token loss.
 - TinyStories is highly templated: memorization probes match 22-35 token spans (expected for this scale).
 - gpt4-clean test rows 0-4,999 are a one-shot final check; rows 5,000-9,999 are reserved and untouched.
@@ -137,6 +138,36 @@ reserved rows still evaluation-only. Implemented in `tinyllm/{verify,reward,dpo,
   retention limits; the RM backbone loses its generative contract; PPO collapses into
   short outputs and is stopped by the guard. No post-hoc tuning was applied; a follow-up
   needs a new pre-registration. No human preference, refusal or sycophancy data was used.
+
+## Phase 3.1 (v0.5.0) — Recipe B retention repair (partial: DPO passes, GRPO misses val bpb, RM negative)
+
+Pre-registered in PLAN §15.15; dev-only candidate grids; selected arms read the held-out ruler once.
+New additive code: `tinyllm/anchor.py` (SFT replay anchor), `reward.freeze_backbone`,
+`--dev-only` modes, `scripts/diagnose_phase3.py`, `scripts/select_recipeb.py`, `configs/recipeB-*.yaml`.
+
+- P3.0 diagnostic on `sft_dev_100k.jsonl` (S2 dev pair loss 0.912017): Phase 3 DPO rose +0.134
+  at every response position and its closing-EOS loss went 0.438 → 1.799; GRPO rose +0.139
+  mostly in mid/late positions while early positions and EOS improved (`reports/2026-12-25-recipeB-diagnostic.md`).
+- P3.1 RM, frozen backbone + head only (512 trainable params): R1 lr=1e-3 dev 0.8675,
+  R2 lr=1e-4 dev 0.8495; both missed the `wrong_story` dev family floor (0.5133 / 0.5300 < 0.60).
+  Arm recorded **negative**; held-out not read.
+- P3.2 DPO grid (dev implicit / SFT dev loss ratio): D1 lr1e-5 β0.1 λ0 → 0.978 / 1.0703;
+  D2 lr5e-5 β0.1 λ0.25 → 0.979 / 1.0560; **D3 lr1e-5 β0.3 λ0.25 → 0.983 / 1.0200 (selected)**;
+  D4 lr5e-6 β0.1 λ0.25 → 0.973 / 1.0313. Selected D3 held-out: implicit accuracy
+  **0.9850**, pair loss **0.968362** (≤0.994615), val bpb **0.405064** (≤0.405990),
+  checklist 12/12, length 1.007×/0.961× → **bar met**.
+- P3.3 GRPO grid (dev mean active pass / dev pair-loss ratio): G1 0.8933 / 1.0433;
+  **G2 lr2.5e-5 kl0.1 λ0.02 → 0.9533 / 1.0405 (selected)**; G3 0.9033 / 1.0243;
+  G4 lr5e-5 kl0.2 λ0 (KL-only) 0.9400 / 1.0618 (fails retention — anchor is the lever).
+  Selected G2 held-out greedy: subject **0.995** (+0.310), two_subjects **0.980** (+0.675),
+  target_word **0.740** (+0.535), three_sentences 0.000 (dead); pair loss **0.983348** pass,
+  val bpb **0.409588** > 0.405990 (fail by +0.003598), checklist 12/12, length 0.711×/0.831×
+  → **bar not met** (only val bpb fails; no post-hoc tuning).
+- P3.4 PPO **not run**: the §15.15 gate requires the frozen-head RM bar plus both selected
+  DPO/GRPO conjunction bars; RM and GRPO fail, so the gate is closed.
+
+Reports: `reports/2026-12-25-recipeB-diagnostic.md`, `reports/2026-12-25-recipeB-grid.md`,
+`reports/2026-12-25-recipeB-dpo.md`, `reports/2026-12-25-recipeB-grpo.md`.
 
 ## License
 
