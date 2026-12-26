@@ -343,6 +343,26 @@ probe, held-out never read in grid).
   held-out pass rate 0 for all families. Protocol not completed.
 - Report: `reports/2026-12-25-recipeK-ppo.md`.
 
+## Phase 3.12 (v0.16.0) — Recipe L stabilized PPO completes the post-training protocol
+
+Pre-registered PLAN §15.25–15.26. L0 dev-only diagnostic (rlvr_dev, no held-out):
+true pass .2266; RM pass mean 16.84 vs fail 2.07; Spearman(RM, pass) +.519,
+Spearman(RM, length) −.604 → RM-on-RLVR provisionally aligned.
+
+- L1 50-step health probes (32 prompts/step, 2 PPO epochs, lr 3e-6, KL 0.15,
+  advantage normalization, KL guard 0.50 every 10 steps): L1a RM reward last-10
+  true pass .1719, KL −.0004, 181.6 tokens; L1b verifier reward .1406, KL −.00006,
+  183.7 tokens; both healthy, **L1a selected**.
+- L2 300 steps (L1a settings): **hard-stop guard not triggered** (SFT loss .9601);
+  retention pair loss .9601, val bpb .400589, checklist **12/12**, length
+  .861×/.852× → retention all pass. Held-out RLVR greedy overall **.3138** vs S2
+  .2988 (+.015), but families are mixed: subject .900 vs .685 (+.215), two_subjects
+  .130 vs .305 (−.175), target_word .225 vs .205 (+.020), three_sentences 0 vs 0.
+- Honest result: PPO protocol completed and retention passed, fixing the earlier
+  hard-stop collapse, but policy change is modest and not a broad improvement.
+- Reports: `reports/2026-12-25-recipeL-l0.md`,
+  `reports/2026-12-26-recipeL-l1.md`, `reports/2026-12-26-recipeL-l2.md`.
+
 ## License
 
 MIT — see `LICENSE`. Dataset: TinyStories family, CDLA-Sharing-1.0 (attribution required).

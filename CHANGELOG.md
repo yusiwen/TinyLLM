@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.16.0 — 2026-12-26
+
+### Features
+
+- Recipe L PPO stabilization and reward-alignment diagnostics (PLAN §15.25–15.26):
+  `scripts/diagnose_ppo_reward.py` (dev-only L0 reward/verifier/length diagnostic),
+  `scripts/select_recipeL.py`; `tinyllm/ppo.py` gains `normalize_advantages`,
+  `reward_source` (`rm`/`verifier`), `reward_scale`, `reward_clip`, `guard_interval`,
+  `kl_mean_guard`, and `--dev-only` (skips final RLVR held-out/retention); configs
+  `recipeL-ppo-l1a.yaml`, `recipeL-ppo-l1b.yaml`, `recipeL-ppo-l2.yaml`; `tests/test_recipeL.py`.
+
+### Results (GB10, bf16 autocast, fp32 loss, seed 1234)
+
+- L0 (rlvr_dev only, heldout_read false): pass .2266; RM pass 16.84 vs fail 2.07;
+  Spearman(RM,pass) +.519, Spearman(RM,length) −.604; pre-registered mismatch rule
+  false → RM-on-RLVR provisionally aligned.
+- L1 50-step health probes: L1a stabilized RM reward last-10 true pass .1719, KL
+  −.0004, 181.6 tokens; L1b verifier reward .1406, KL −.00006, 183.7 tokens; both
+  healthy, **L1a selected** (KL ≈0 caveat: stability, not meaningful learning yet).
+- L2 (L1a 300 steps, 1h10m): **protocol completed**, guard not triggered; retention
+  SFT loss .9601, bpb .400589, checklist 12/12, length .861×/.852×; held-out RLVR
+  greedy overall .3138 vs S2 .2988 (+.015), families subject +.215 / two_subjects
+  −.175 / target_word +.020 / three_sentences 0; mixed quality, no superiority claim.
+- Reports: `reports/2026-12-25-recipeL-l0.md`, `reports/2026-12-26-recipeL-l1.md`,
+  `reports/2026-12-26-recipeL-l2.md`.
+
 ## v0.15.0 — 2026-12-25
 
 ### Results (GB10, bf16 autocast, fp32 loss, seed 1234)
