@@ -298,6 +298,22 @@ RM remains not met, PPO gate closed.
   `configs/recipeI-ppo.yaml` (unused), `tests/test_recipeI.py`.
 - Reports: `reports/2026-12-25-recipeI-grid.md`, `reports/2026-12-25-recipeI-rm.md`.
 
+## Phase 3.9 (v0.13.0) — Recipe J expanded RM data (accuracy cleared, retention still fails)
+
+Pre-registered PLAN §15.23: build 50k hard-family-weighted preference pairs
+(shuffle 20k / swap 15k / wrong_story 10k / truncated 5k; hard families 50% vs 40%),
+new dev 1k, held-out 2,000 unchanged, old 20k files/manifest block untouched.
+J1 linear/last dev 0.9830; J2 linear/last_mean_prompt dev 0.9850 selected.
+
+- J2 held-out **0.9855** (families 1.000/.960/1.000/.970): accuracy bar met
+  (≥0.9735 by +0.0120; all families ≥0.60).
+- Retention: pair loss 0.957447, val bpb 0.402392 pass; **checklist 11/12 fail**
+  (`o4` off-distribution Python prompt degenerated into repeated story with no EOS)
+  and checklist length ratio 1.1798× > 1.10× fail → **RM bar not met**; PPO gate stays
+  closed (`configs/recipeJ-ppo.yaml` unused).
+- Data: `reports/2026-12-25-pref-50k-data.md`; outcome:
+  `reports/2026-12-25-recipeJ-grid.md`, `reports/2026-12-25-recipeJ-rm.md`.
+
 ## License
 
 MIT — see `LICENSE`. Dataset: TinyStories family, CDLA-Sharing-1.0 (attribution required).

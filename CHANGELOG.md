@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.13.0 — 2026-12-25
+
+### Features
+
+- Recipe J RM data expansion (PLAN §15.23): `scripts/build_pref_data_v2.py` builds
+  `pref_train_50k.jsonl` (50,000 pairs; shuffle 20k / swap 15k / wrong_story 10k /
+  truncated 5k) and `pref_dev_50k.jsonl` (1,000; 400/300/200/100) with manifest block
+  `pref_50k`; old pref files/block and reserved held-out 2,000 pairs untouched (SHA
+  checked). `reward.py` manifest lookup now accepts any block. Configs
+  `recipeJ-rm-j{1,2}.yaml`, `recipeJ-ppo.yaml` (unused), `select_recipeJ.py`,
+  `tests/test_recipeJ.py`.
+
+### Results (GB10, bf16 autocast, fp32 loss, seed 1234)
+
+- Dev gate acc ≥0.970: J1 0.9830 (swap .9667, wrong .9650, ratio 1.0127), J2 0.9850
+  (swap .9600, wrong .9850, ratio 1.0096); J2 selected.
+- J2 selected held-out **0.9855** (families 1.000/.960/1.000/.970) — accuracy bar met
+  (+0.0120 over 0.9735). Retention: pair loss 0.957447, bpb 0.402392 pass; **checklist
+  11/12 fail** (o4 off-distribution prompt repetitive story, no EOS) and checklist
+  length 1.1798× > 1.10× fail → **RM bar not met**, PPO gate closed.
+- Reports: `reports/2026-12-25-pref-50k-data.md`, `reports/2026-12-25-recipeJ-grid.md`,
+  `reports/2026-12-25-recipeJ-rm.md`.
+
 ## v0.12.0 — 2026-12-25
 
 ### Features
