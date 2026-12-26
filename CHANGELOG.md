@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.12.0 — 2026-12-25
+
+### Features
+
+- Recipe I stronger reward structure (PLAN §15.22): `RewardModel` gains
+  `pool=last_mean_prompt`, `head_type=multi` (shared backbone linear-last + MLP
+  last_mean score average), separate `head_lr` param-group scale, and
+  `family_weights` weighted BT loss; `scripts/select_recipeI.py`,
+  `configs/recipeI-rm-i{1,2,3,5}.yaml`, `configs/recipeI-ppo.yaml` (unused),
+  `tests/test_recipeI.py`.
+
+### Results (GB10, bf16 autocast, fp32 loss, seed 1234)
+
+- Strict dev gate acc ≥0.971 / families ≥0.70 / dev SFT ratio ≤1.03: I1 0.9705
+  (swap .914, wrong .9467), I2 0.9700 (wrong .9533), I3 0.9660, I5 0.9610; **no
+  candidate eligible → held-out not read, selected null**; RM remains not met; PPO
+  gated off. Reports: `reports/2026-12-25-recipeI-grid.md`,
+  `reports/2026-12-25-recipeI-rm.md`.
+
 ## v0.11.0 — 2026-12-25
 
 ### Features

@@ -282,6 +282,22 @@ Reports: `reports/2026-12-25-recipeF-grid.md`, `reports/2026-12-25-recipeF-rm.md
   `tests/test_recipe{G,H}.py`. Reports: `reports/2026-12-25-recipeG-{grid,rm}.md`,
   `reports/2026-12-25-recipeH-{grid,rm}.md`.
 
+## Phase 3.8 (v0.12.0) — Recipe I stronger reward structure (negative at strict dev gate)
+
+Pre-registered PLAN §15.22 with strict dev gate acc ≥0.971 / families ≥0.70 / dev
+SFT ratio ≤1.03; no candidate eligible → **held-out not read**, `selected: null`,
+RM remains not met, PPO gate closed.
+
+- I1 last_mean_prompt + MLP head (head_lr 5e-4): dev **0.9705** (swap .914, wrong
+  .9467), ratio 1.0075; I2 same features linear head: 0.9700 (swap .908, wrong
+  .9533), ratio 1.0089; I3 shared-backbone multi-head (linear last + MLP last_mean):
+  0.9660; I5 family-weighted BT loss: 0.9610 (swap .892).
+- New additive code: `pool=last_mean_prompt` (response last + response mean + prompt
+  last), `head_type=multi`, `head_lr` param-group scale, `family_weights` weighted
+  BT loss; `scripts/select_recipeI.py`, `configs/recipeI-rm-i{1,2,3,5}.yaml`,
+  `configs/recipeI-ppo.yaml` (unused), `tests/test_recipeI.py`.
+- Reports: `reports/2026-12-25-recipeI-grid.md`, `reports/2026-12-25-recipeI-rm.md`.
+
 ## License
 
 MIT — see `LICENSE`. Dataset: TinyStories family, CDLA-Sharing-1.0 (attribution required).
