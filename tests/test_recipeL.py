@@ -92,3 +92,20 @@ def test_select_recipe_l_health_gate(tmp_path):
     assert out["l1a"]["healthy"] is False
     assert out["l1b"]["healthy"] is True
     assert out["selected"] == "l1b"
+
+
+def test_recipe_l_l2_config():
+    import yaml
+
+    raw = yaml.safe_load(
+        (Path(__file__).resolve().parents[1] / "configs" / "recipeL-ppo-l2.yaml")
+        .read_text(encoding="utf-8")
+    )
+    p = raw["ppo"]
+    assert raw["name"] == "recipeL-ppo-l2"
+    assert raw["train"]["iters"] == 300
+    assert p["reward_source"] == "rm"
+    assert p["reward_scale"] == 0.1 and p["reward_clip"] == 5.0
+    assert p["prompts_per_step"] == 32 and p["ppo_epochs"] == 2
+    assert p["kl_coef"] == 0.15 and p["guard_interval"] == 10
+    assert p["normalize_advantages"] is True
