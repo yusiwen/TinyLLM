@@ -123,6 +123,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--baseline-json", default=None)
     ap.add_argument("--grpo-baseline-json", default=None)
     ap.add_argument("--max-steps", type=int, default=None)
+    ap.add_argument(
+        "--dev-only",
+        action="store_true",
+        help="Recipe L health probe: skip final RLVR held-out and retention eval",
+    )
     args = ap.parse_args(argv)
 
     config_path = Path(args.config)
@@ -410,6 +415,23 @@ def main(argv: list[str] | None = None) -> int:
         out_dir / "value_head.pt",
     )
     (out_dir / "config.yaml").write_text(config_path.read_text(encoding="utf-8"), encoding="utf-8")
+
+    if args.dev_only:
+        result = {
+            "dev_only": True,
+            "steps": len(log_rows),
+            "train_wall_s": train_wall,
+            "guard_triggered": guard_triggered,
+            "guard_reason": guard_reason,
+            "note": "Recipe L health probe: RLVR held-out and retention eval skipped",
+        }
+        (out_dir / "metrics.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+        print(
+            f"PPO_DEV_DONE steps={len(log_rows)} guard={guard_triggered} "
+            f"reason={guard_reason}",
+            flush=True,
+        )
+        return 0
 
     policy.eval()
     print("post-training rlvr_heldout greedy ...", flush=True)
