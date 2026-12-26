@@ -72,6 +72,16 @@ def _gae(
     return adv, adv + values
 
 
+def _normalize_advantages(advantages: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    """Normalize active-token advantages to zero mean / unit std; keep padding zero."""
+    if not bool(mask.any()):
+        return advantages
+    active = advantages[mask]
+    mean = active.mean()
+    std = active.std(unbiased=False).clamp_min(1e-6)
+    return torch.where(mask, (advantages - mean) / std, torch.zeros_like(advantages))
+
+
 def _collate(
     records: list[dict], *, max_len: int | None = None
 ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -174,6 +184,15 @@ def main(argv: list[str] | None = None) -> int:
     gae_lam = float(pcfg.get("gae_lambda", 0.95))
     ppo_epochs = int(pcfg.get("ppo_epochs", 4))
     value_coef = float(pcfg.get("value_coef", 0.5))
+    normalize_advantages = bool(pcfg.get("normalize_advantages", False))
+    reward_source = str(pcfg.get("reward_source", "rm"))
+    if reward_source not in {"rm", "verifier"}:
+        raise SystemExit(f"unknown ppo.reward_source {reward_source!r}")
+    reward_scale = float(pcfg.get("reward_scale", 1.0))
+    reward_clip_raw = pcfg.get("reward_clip")
+    reward_clip = float(reward_clip_raw) if reward_clip_raw is not None else None
+    kl_mean_guard_raw = pcfg.get("kl_mean_guard")
+    kl_mean_guard = float(kl_mean_guard_raw) if kl_mean_guard_raw is not None else None
     total_steps = int(args.max_steps or cfg.train.iters)
     optimizer = _optimizer(policy, value_head, cfg)
     dtype, use_scaler = autocast_policy(device)
@@ -185,8 +204,14 @@ def main(argv: list[str] | None = None) -> int:
     t_start = time.perf_counter()
     log_rows: list[dict] = []
     guard_triggered = False
-    eval_interval = max(1, int(cfg.train.eval_interval))
-    print(f"PPO start: {total_steps} steps, {prompts_per_step} prompts/step", flush=True)
+    guard_reason = None
+    guard_interval = max(1, int(pcfg.get("guard_interval", cfg.train.eval_interval)))
+    print(
+        f"PPO start: {total_steps} steps, {prompts_per_step} prompts/step; "
+        f"reward_source={reward_source} normalize_adv={normalize_advantages} "
+        f"reward_scale={reward_scale} reward_clip={reward_clip} guard_interval={guard_interval}",
+        flush=True,
+    )
 
     for step in range(total_steps):
         picked = []
@@ -231,21 +256,30 @@ def main(argv: list[str] | None = None) -> int:
             ref_logp, _ = _token_logps(ref_logits, labels)
             values_old = value_head(hidden_old[:, :-1])
             rm_scores = reward_model.score(x, labels)
-        # scalar reward from the learned RM at the final response token
+        # true verifier reward on the rollout prompts (failure probe and optional reward)
+        true_rewards = [verify(t, r["item"]["checks"], tok=tok)[0] for t, r in zip(texts, records)]
+        mean_true = float(np.mean(true_rewards)) if true_rewards else float("nan")
+        if reward_source == "rm":
+            terminal_rewards = np.asarray(rm_scores.cpu().numpy(), dtype=np.float64)
+        else:
+            terminal_rewards = np.asarray(true_rewards, dtype=np.float64)
+        terminal_rewards = terminal_rewards * reward_scale
+        if reward_clip is not None:
+            terminal_rewards = np.clip(terminal_rewards, -reward_clip, reward_clip)
+        # scalar terminal reward (RM or verifier) plus per-token KL penalty
         rewards_full = -kl_coef * (old_logp - ref_logp)
         advantages = torch.zeros_like(old_logp)
         returns = torch.zeros_like(old_logp)
         mask_np = mask.cpu().numpy()
         rew_np = rewards_full.cpu().numpy()
         val_np = values_old.cpu().numpy()
-        rm_np = rm_scores.cpu().numpy()
         for i in range(len(records)):
             m = mask_np[i]
             T = int(m.sum())
             if T == 0:
                 continue
             r = rew_np[i][m].astype(np.float64).copy()
-            r[-1] += float(rm_np[i])
+            r[-1] += float(terminal_rewards[i])
             v = val_np[i][m].astype(np.float64)
             adv, ret = _gae(r, v, gamma=gamma, lam=gae_lam)
             adv_full = np.zeros_like(rew_np[i], dtype=np.float32)
@@ -254,9 +288,8 @@ def main(argv: list[str] | None = None) -> int:
             ret_full[m] = ret.astype(np.float32)
             advantages[i] = torch.tensor(adv_full, dtype=torch.float32, device=device)
             returns[i] = torch.tensor(ret_full, dtype=torch.float32, device=device)
-        # true verifier reward on the rollout prompts (failure probe)
-        true_rewards = [verify(t, r["item"]["checks"], tok=tok)[0] for t, r in zip(texts, records)]
-        mean_true = float(np.mean(true_rewards)) if true_rewards else float("nan")
+        if normalize_advantages:
+            advantages = _normalize_advantages(advantages, mask)
         mean_len = float(np.mean([len(r["completion_ids"]) for r in records]))
         mean_rm = float(rm_scores.mean().detach())
         mean_kl = float((old_logp - ref_logp)[mask].mean().detach()) if mask.any() else 0.0
@@ -324,8 +357,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"len {mean_len:.1f} kl {mean_kl:.4f}",
                 flush=True,
             )
-        # hard stop guard on SFT held-out pair loss (checked every eval_interval)
-        if (step + 1) % eval_interval == 0 or step == total_steps - 1:
+        # hard stop guard (SFT held-out loss + optional KL guard), every guard_interval
+        if (step + 1) % guard_interval == 0 or step == total_steps - 1:
             policy.eval()
             held_loss = evaluate_pairs(
                 policy,
@@ -344,10 +377,21 @@ def main(argv: list[str] | None = None) -> int:
             row["sft_heldout_loss_check"] = held_loss
             print(f"GUARD step {step} sft_heldout_loss {held_loss:.4f}", flush=True)
             if held_loss > HARD_STOP_LOSS:
+                guard_reason = "sft_heldout_loss"
+            elif kl_mean_guard is not None and mean_kl > kl_mean_guard:
+                guard_reason = "kl_mean"
+            if guard_reason is not None:
                 guard_triggered = True
-                print(
-                    f"HARD STOP: held-out loss {held_loss:.4f} > {HARD_STOP_LOSS:.4f}", flush=True
-                )
+                if guard_reason == "sft_heldout_loss":
+                    print(
+                        f"HARD STOP: held-out loss {held_loss:.4f} > {HARD_STOP_LOSS:.4f}",
+                        flush=True,
+                    )
+                else:
+                    print(
+                        f"HARD STOP: kl_mean {mean_kl:.4f} > {kl_mean_guard:.4f}",
+                        flush=True,
+                    )
                 break
     log_f.close()
     train_wall = time.perf_counter() - t_start
@@ -431,6 +475,7 @@ def main(argv: list[str] | None = None) -> int:
         "steps": len(log_rows),
         "train_wall_s": train_wall,
         "guard_triggered": guard_triggered,
+        "guard_reason": guard_reason,
         "curve": curve,
         "heldout_greedy": held_g,
         "retention": ret_public,
@@ -468,6 +513,12 @@ def main(argv: list[str] | None = None) -> int:
             "gamma": gamma,
             "gae_lambda": gae_lam,
             "value_coef": value_coef,
+            "normalize_advantages": normalize_advantages,
+            "reward_source": reward_source,
+            "reward_scale": reward_scale,
+            "reward_clip": reward_clip,
+            "guard_interval": guard_interval,
+            "kl_mean_guard": kl_mean_guard,
             "lr": cfg.train.lr,
             "warmup_iters": cfg.train.warmup_iters,
             "seed": cfg.train.seed,
