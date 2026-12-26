@@ -330,7 +330,18 @@ probe, held-out never read in grid).
   met: True**.
 - Reports: `reports/2026-12-25-recipeK-grid.md`,
   `reports/2026-12-25-recipeK-rm.md`. PPO gate opened under §15.8
-  (`configs/recipeK-ppo.yaml`; report `reports/2026-12-25-recipeK-ppo.md`).
+  (`configs/recipeK-ppo.yaml`; see Phase 3.11).
+
+## Phase 3.11 (v0.15.0) — PPO gate opens and hard-stops at step 149
+
+- PPO ran `configs/recipeK-ppo.yaml` (policy S2, frozen reference S2, K4 reward
+  checkpoint, RLVR prompts, 16/step, 4 epochs, lr 1e-5), 300-step prereg recipe.
+- **Hard stop at step 149** (wall 889.7 s): SFT held-out pair loss 8.1299
+  (limit 1.041977); val bpb 1.003877; checklist 0/12; mean output tokens 737.8/
+  416.8; true verifier pass 0.3312 → 0.0000; RM score +3.9323 → -0.0600;
+  completion tokens 163.0 → 192.0; KL mean +0.3496 → +3.6971. Greedy RLVR
+  held-out pass rate 0 for all families. Protocol not completed.
+- Report: `reports/2026-12-25-recipeK-ppo.md`.
 
 ## License
 

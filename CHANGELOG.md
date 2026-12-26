@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.15.0 — 2026-12-25
+
+### Results (GB10, bf16 autocast, fp32 loss, seed 1234)
+
+- PPO gate opened after Recipe K RM bar met and ran `configs/recipeK-ppo.yaml`
+  under §15.8 (300-step pre-registered run, policy = S2, frozen S2 reference,
+  K4 reward checkpoint, RLVR prompts, 16 prompts/step, 4 PPO epochs, lr 1e-5).
+- **Hard stop at step 149** (wall 889.7 s): SFT held-out pair loss **8.1299** >
+  hard-stop limit 1.041977; val bpb **1.003877**, checklist **0/12**, mean output
+  tokens 737.83 / 416.75; true verifier pass 0.3312 → 0.0000, RM score +3.9323 →
+  -0.0600, completion tokens 163.0 → 192.0, KL mean +0.3496 → +3.6971. Greedy
+  held-out RLVR pass rates go to 0 across all families. Protocol not completed;
+  no superiority bar exists for PPO.
+- Report: `reports/2026-12-25-recipeK-ppo.md` (run `runs/2026-12-25-recipeK-ppo`).
+- Same qualitative failure as Phase 3 PPO: the K4 RM signal does not protect the
+  policy from collapse under the §15.8 recipe; hard stop worked as pre-registered.
+
 ## v0.14.0 — 2026-12-25
 
 ### Features

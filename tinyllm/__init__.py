@@ -1,3 +1,3 @@
 """TinyLLM: a small LLaMA-style language model trained from scratch."""
 
-__version__ = "0.14.0"
+__version__ = "0.15.0"
