@@ -314,6 +314,24 @@ J1 linear/last dev 0.9830; J2 linear/last_mean_prompt dev 0.9850 selected.
 - Data: `reports/2026-12-25-pref-50k-data.md`; outcome:
   `reports/2026-12-25-recipeJ-grid.md`, `reports/2026-12-25-recipeJ-rm.md`.
 
+## Phase 3.10 (v0.14.0) — Recipe K retention repair: RM bar MET
+
+Pre-registered PLAN §15.24 on the 50k data; dev gate acc ≥0.975, families ≥0.70,
+ratio ≤1.03, checklist 12/12, checklist mean tokens ≤1.10× S2 baseline (checklist-only
+probe, held-out never read in grid).
+
+- K1 2ep/λ.25 dev 0.9815 (checklist 11/12, 1.1034× ineligible); K2 2ep/λ.40 0.9815
+  (12/12, 0.9839× eligible); K3 3ep/λ.40 0.9830 (11/12, 1.2125× ineligible);
+  **K4 3ep/λ.55 0.9830 (12/12, 1.0417× eligible) selected**.
+- K4 single eval-only pass (no retrain): held-out **0.9840** (1967 wins / 2 ties /
+  2000; families 1.000/.960/1.000/.960), accuracy bar met (+0.0105 over 0.9735);
+  retention pair loss **0.956691**, val bpb **0.402258**, checklist **12/12**,
+  checklist length **1.0417×**, heldout16 **0.9718×** → **retention bar met; RM bar
+  met: True**.
+- Reports: `reports/2026-12-25-recipeK-grid.md`,
+  `reports/2026-12-25-recipeK-rm.md`. PPO gate opened under §15.8
+  (`configs/recipeK-ppo.yaml`; report `reports/2026-12-25-recipeK-ppo.md`).
+
 ## License
 
 MIT — see `LICENSE`. Dataset: TinyStories family, CDLA-Sharing-1.0 (attribution required).

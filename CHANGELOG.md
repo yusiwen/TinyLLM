@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.14.0 — 2026-12-25
+
+### Features
+
+- Recipe K RM retention repair on the 50k data (PLAN §15.24):
+  `save_dev_ckpt` dev-checkpoint hook in `reward.py`, checklist-only dev probe
+  `scripts/probe_checklist.py` (no held-out pref read), `scripts/select_recipeK.py`,
+  `configs/recipeK-rm-k{1..4}.yaml`, `configs/recipeK-rm-selected.yaml`,
+  `configs/recipeK-ppo.yaml`, `tests/test_recipeK.py`.
+
+### Results (GB10, bf16 autocast, fp32 loss, seed 1234)
+
+- Grid (50k data, J2 architecture; dev gate acc ≥0.975, families ≥0.70, ratio ≤1.03,
+  checklist 12/12, checklist tokens ≤1.10×): K1 2ep/λ.25 dev 0.9815 checklist 11/12 +
+  1.1034× ineligible; K2 2ep/λ.40 dev 0.9815 checklist 12/12 + 0.9839× eligible;
+  K3 3ep/λ.40 dev 0.9830 checklist 11/12 + 1.2125× ineligible; **K4 3ep/λ.55 dev
+  0.9830 checklist 12/12 + 1.0417× eligible, selected**.
+- Selected K4 single eval-only pass (no retrain): held-out **0.9840** (1967 wins,
+  2 ties / 2000; families 1.000/.960/1.000/.960); accuracy bar met (+0.0105 over
+  0.9735); retention pair loss **0.956691**, val bpb **0.402258**, checklist
+  **12/12**, checklist length 1.0417×, heldout16 0.9718× → **retention bar met;
+  RM bar met: True** (first full pass). PPO gate opened; PPO runs under §15.8 with
+  `configs/recipeK-ppo.yaml`.
+- Reports: `reports/2026-12-25-recipeK-grid.md`,
+  `reports/2026-12-25-recipeK-rm.md`.
+
 ## v0.13.0 — 2026-12-25
 
 ### Features
