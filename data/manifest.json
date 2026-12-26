@@ -201,7 +201,8 @@
     "scripts/build_sft_data.py": "0f05cc65cc4aeed6212daf46abce5b6f5b03b5108d9548957f14d6dd41b80f5f",
     "scripts/build_pref_data.py": "5fe2625759416ce01c0b6f0f7babdec7491899037fdb2e8b9745527d029db985",
     "scripts/build_rl_data.py": "0419dea837b5ff9de6319a04b9c939bfa6dcc17fc1feab0bffda979854fff5a1",
-    "tinyllm/verify.py": "cb5822f68dbb2a99ac0817292424ff7f60c4e5d091a908de85728e1d715a4b7d"
+    "tinyllm/verify.py": "cb5822f68dbb2a99ac0817292424ff7f60c4e5d091a908de85728e1d715a4b7d",
+    "scripts/build_pref_data_v2.py": "11e28a8efea9880a3ad8b29b6c3630ebafad3a9235652d5e61f1558ed1d99c0f"
   },
   "sft": {
     "template_version": 1,
@@ -483,6 +484,123 @@
       },
       "rows_min": 5023,
       "rows_max": 9995
+    }
+  },
+  "pref_50k": {
+    "version": 2,
+    "builder": "scripts/build_pref_data_v2.py",
+    "builder_sha256": "11e28a8efea9880a3ad8b29b6c3630ebafad3a9235652d5e61f1558ed1d99c0f",
+    "seed": 1234,
+    "candidates": 120000,
+    "block_size": 512,
+    "template_version": 1,
+    "template_sha256": "82d82d55ca28651409a480ce5275ea16ec596fb1dc01a9a7fd06585a2b159ae9",
+    "families": [
+      "shuffle_sentences",
+      "swap_last_two",
+      "wrong_story",
+      "truncated"
+    ],
+    "family_mix_train": {
+      "shuffle_sentences": 20000,
+      "swap_last_two": 15000,
+      "wrong_story": 10000,
+      "truncated": 5000
+    },
+    "family_mix_dev": {
+      "shuffle_sentences": 400,
+      "swap_last_two": 300,
+      "wrong_story": 200,
+      "truncated": 100
+    },
+    "family_mix_heldout": {
+      "shuffle_sentences": 1000,
+      "swap_last_two": 500,
+      "wrong_story": 300,
+      "truncated": 200
+    },
+    "length_control": {
+      "shuffle_sentences": "exact token-length equality",
+      "swap_last_two": "exact token-length equality",
+      "wrong_story": "within +-5% token length",
+      "truncated": "shorter by construction; ratio recorded, not constrained (pre-registration amendment 2026-12-24 before any G3 run)"
+    },
+    "note": "Recipe J expanded preference pairs (2.5x, hard families 50%); corpus-derived corruptions, no human preference labels; old pref block untouched",
+    "base_pref": {
+      "train": {
+        "file": "data/processed/pref_train.jsonl",
+        "sha256": "08eaeb5cd6ba16a587adb7a88f575029dbe040c1dc94294c7aa0e07b6ce7a856",
+        "pairs": 20000
+      },
+      "dev": {
+        "file": "data/processed/pref_dev.jsonl",
+        "sha256": "1aeecc60e022d4c4003e203b9a5ccf6ddb38f56fba0f1b6b0763ae90ecea3c2f",
+        "pairs": 1000
+      },
+      "heldout": {
+        "file": "data/processed/pref_heldout.jsonl",
+        "sha256": "6eb4616ce7340370b498ca4b124cd11ef1a40606844caed4cb3ee30ecdb805a3",
+        "pairs": 2000
+      }
+    },
+    "train": {
+      "file": "data/processed/pref_train_50k.jsonl",
+      "sha256": "9eec94193c7b10f3b8a1f0657d12ba056d430118f0fa84f2e93c8a4b0c5ddbc6",
+      "rows": [
+        20000,
+        2732634
+      ],
+      "pairs": 50000,
+      "families": {
+        "shuffle_sentences": 20000,
+        "swap_last_two": 15000,
+        "wrong_story": 10000,
+        "truncated": 5000
+      },
+      "chosen_tokens_mean": 204.384,
+      "rejected_tokens_mean": 193.49,
+      "rejected_over_chosen_min": 0.1458,
+      "rejected_over_chosen_max": 1.05,
+      "exact_length_match": 35531,
+      "rows_min": 20048,
+      "rows_max": 2732610
+    },
+    "dev": {
+      "file": "data/processed/pref_dev_50k.jsonl",
+      "sha256": "42d9906c8719ffb03372ff2180c181992aa217933d3ce0b1d862c2e2f0dffc66",
+      "rows": [
+        20000,
+        2732634
+      ],
+      "note": "carved from expanded train rows, disjoint from pref_train_50k; tuning only",
+      "pairs": 1000,
+      "families": {
+        "shuffle_sentences": 400,
+        "swap_last_two": 300,
+        "wrong_story": 200,
+        "truncated": 100
+      },
+      "chosen_tokens_mean": 204.776,
+      "rejected_tokens_mean": 194.31,
+      "rejected_over_chosen_min": 0.3119,
+      "rejected_over_chosen_max": 1.05,
+      "exact_length_match": 713,
+      "rows_min": 21022,
+      "rows_max": 2725525
+    },
+    "heldout": {
+      "file": "data/processed/pref_heldout.jsonl",
+      "sha256": "6eb4616ce7340370b498ca4b124cd11ef1a40606844caed4cb3ee30ecdb805a3",
+      "pairs": 2000,
+      "rows": [
+        5000,
+        10000
+      ],
+      "note": "unchanged Phase-3 held-out file; never rewritten by Recipe J"
+    },
+    "dropped": {
+      "train": {},
+      "dev": {}
     }
   }
 }

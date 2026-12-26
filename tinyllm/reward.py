@@ -607,9 +607,19 @@ def load_phase_config(path: str | Path, block_key: str) -> tuple[Config, dict]:
 
 
 def _manifest_entry(manifest: dict, block: str, part: str, path: Path) -> dict | None:
-    info = (manifest.get(block) or {}).get(part) or {}
-    if info.get("file") == str(path):
-        return info
+    """Find a manifest entry for `path` in the preferred block or any other block.
+
+    Recipe J records expanded pref files in `pref_50k` while the old Phase-3
+    `pref` block stays untouched, so look up `part` by file path across blocks.
+    """
+    candidates = [manifest.get(block) or {}]
+    candidates.extend(
+        value for key, value in manifest.items() if key != block and isinstance(value, dict)
+    )
+    for candidate in candidates:
+        info = candidate.get(part)
+        if isinstance(info, dict) and info.get("file") == str(path):
+            return info
     return None
 
 
