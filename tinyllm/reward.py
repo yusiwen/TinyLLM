@@ -1060,6 +1060,32 @@ def _train_reward(args) -> int:
             ),
             flush=True,
         )
+        if bool(rcfg.get("save_dev_ckpt", False)):
+            ckpt_path = out_dir / "ckpt.pt"
+            save_reward_checkpoint(
+                ckpt_path,
+                model,
+                step=total_steps,
+                cfg=cfg,
+                manifest_sha256=manifest_sha,
+                tokenizer_sha256=tok_sha,
+                extra={
+                    "train_file": str(train_file),
+                    "train_file_sha256": sha256_file(train_file),
+                    "kind": "reward-model-dev",
+                    "freeze_backbone": freeze_backbone,
+                    "unfreeze_last_n": unfreeze_last_n,
+                    "reward_head": model.head_meta(),
+                    "anchor_weight": anchor_weight,
+                    "anchor_file": str(anchor_file) if anchor_file else None,
+                    "anchor_file_sha256": anchor_sha,
+                    "anchor_batch": anchor_batch,
+                },
+            )
+            (out_dir / "config.yaml").write_text(
+                config_path.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            print(f"DEV_CKPT {ckpt_path}", flush=True)
         return 0
 
     ckpt_path = out_dir / "ckpt.pt"
