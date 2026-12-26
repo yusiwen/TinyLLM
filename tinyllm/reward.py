@@ -37,7 +37,6 @@ from tinyllm.sft import (
 from tinyllm.tokenizer import EOS_ID, Tokenizer, sha256_file
 from tinyllm.train import (
     autocast_policy,
-    build_optimizer,
     configure_device_fallbacks,
     init_from_checkpoint,
     load_checkpoint,
@@ -80,8 +79,12 @@ class RewardModel(nn.Module):
 
     Optional Recipe C frozen-backbone heads: ``pool`` selects the last scored
     hidden state (``last``), the masked mean over scored response positions
-    (``mean``), or their concatenation (``last_mean``); ``head_type="mlp"``
-    replaces the linear head with Linear(in, hidden) -> GELU -> Linear(hidden, 1).
+    (``mean``), their concatenation (``last_mean``), or the three-view
+    concatenation of response last, response mean and prompt last
+    (``last_mean_prompt``); ``head_type="mlp"`` replaces the linear head with
+    Linear(in, hidden) -> GELU -> Linear(hidden, 1). Recipe I adds
+    ``head_type="multi"``: a shared backbone with a linear head on the response
+    last state plus an MLP head on last+mean, whose scores are averaged.
     The default path keeps the legacy ``head.weight`` state dict.
     """
 
@@ -94,25 +97,38 @@ class RewardModel(nn.Module):
         head_hidden: int = 256,
     ):
         super().__init__()
-        if head_type not in {"linear", "mlp"}:
+        if head_type not in {"linear", "mlp", "multi"}:
             raise ValueError(f"unknown head_type {head_type!r}")
-        if pool not in {"last", "mean", "last_mean"}:
+        if pool not in {"last", "mean", "last_mean", "last_mean_prompt"}:
             raise ValueError(f"unknown pool {pool!r}")
+        if head_type == "multi" and pool != "last_mean":
+            raise ValueError("head_type='multi' requires pool='last_mean'")
         self.cfg = cfg
         self.head_type = head_type
         self.pool = pool
         self.head_hidden = int(head_hidden)
         self.llama = Llama(cfg)
-        feat_dim = cfg.model.d_model * (2 if pool == "last_mean" else 1)
-        if head_type == "linear":
-            self.head = nn.Linear(feat_dim, 1, bias=False)
+        if head_type == "multi":
+            self.head = nn.Linear(cfg.model.d_model, 1, bias=False)
             nn.init.normal_(self.head.weight, mean=0.0, std=0.02)
-        else:
             self.mlp = nn.Sequential(
-                nn.Linear(feat_dim, self.head_hidden),
+                nn.Linear(cfg.model.d_model * 2, self.head_hidden),
                 nn.GELU(),
                 nn.Linear(self.head_hidden, 1),
             )
+        else:
+            feat_dim = cfg.model.d_model * (
+                3 if pool == "last_mean_prompt" else 2 if pool == "last_mean" else 1
+            )
+            if head_type == "linear":
+                self.head = nn.Linear(feat_dim, 1, bias=False)
+                nn.init.normal_(self.head.weight, mean=0.0, std=0.02)
+            else:
+                self.mlp = nn.Sequential(
+                    nn.Linear(feat_dim, self.head_hidden),
+                    nn.GELU(),
+                    nn.Linear(self.head_hidden, 1),
+                )
 
     def head_meta(self) -> dict:
         return {
@@ -121,7 +137,9 @@ class RewardModel(nn.Module):
             "head_hidden": self.head_hidden,
         }
 
-    def _features(self, x: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+    def _views(
+        self, x: torch.Tensor, labels: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         _, _, _, hidden = self.llama(x, return_hidden=True)
         mask = labels != -1
         positions = torch.arange(x.shape[1], device=x.device).unsqueeze(0)
@@ -130,17 +148,33 @@ class RewardModel(nn.Module):
             raise ValueError("row has no scored tokens")
         b = torch.arange(x.shape[0], device=x.device)
         last_vec = hidden[b, last].float()
-        if self.pool == "last":
-            return last_vec
         m = mask.float()
         denom = m.sum(dim=1, keepdim=True).clamp(min=1.0)
         mean_vec = (hidden.float() * m.unsqueeze(-1)).sum(dim=1) / denom
+        first = torch.where(
+            mask, positions, torch.full_like(positions, x.shape[1])
+        ).min(dim=1).values
+        prompt_idx = (first - 1).clamp(min=0)
+        prompt_vec = hidden[b, prompt_idx].float()
+        return last_vec, mean_vec, prompt_vec
+
+    def _features(self, x: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+        last_vec, mean_vec, prompt_vec = self._views(x, labels)
+        if self.pool == "last":
+            return last_vec
         if self.pool == "mean":
             return mean_vec
-        return torch.cat([last_vec, mean_vec], dim=-1)
+        if self.pool == "last_mean":
+            return torch.cat([last_vec, mean_vec], dim=-1)
+        return torch.cat([last_vec, mean_vec, prompt_vec], dim=-1)
 
     def score(self, x: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
         """Scalar reward per row at the last scored (response EOS) position."""
+        if self.head_type == "multi":
+            last_vec, mean_vec, _ = self._views(x, labels)
+            s_last = self.head(last_vec).squeeze(-1)
+            s_mlp = self.mlp(torch.cat([last_vec, mean_vec], dim=-1)).squeeze(-1)
+            return 0.5 * (s_last + s_mlp)
         vec = self._features(x, labels)
         if self.head_type == "linear":
             return self.head(vec).squeeze(-1)
@@ -161,6 +195,47 @@ def configure_trainable(
             for p in blk.parameters():
                 p.requires_grad_(True)
     return n
+
+
+def build_reward_optimizer(
+    model: RewardModel, cfg: Config, *, head_lr: float | None = None
+) -> torch.optim.AdamW:
+    """AdamW with optional separate head learning rate (Recipe I).
+
+    Backbone parameters keep ``cfg.train.lr``; head parameters (``head``/``mlp``)
+    get ``head_lr`` via a per-group ``lr_scale`` (the trainer multiplies the
+    scheduled backbone lr by this scale). Falls back to legacy groups if no
+    head_lr is requested.
+    """
+    if not head_lr:
+        from tinyllm.train import build_optimizer
+
+        return build_optimizer(model, cfg)
+    t = cfg.train
+    head_ids = set()
+    for attr in ("head", "mlp"):
+        mod = getattr(model, attr, None)
+        if mod is not None:
+            head_ids.update(id(p) for p in mod.parameters())
+    buckets: dict[tuple[bool, bool], list[torch.nn.Parameter]] = {}
+    for p in model.parameters():
+        if not p.requires_grad:
+            continue
+        key = (id(p) in head_ids, p.dim() >= 2)
+        buckets.setdefault(key, []).append(p)
+    scale = float(head_lr) / float(t.lr)
+    groups = []
+    for (is_head, decay), params in buckets.items():
+        if not params:
+            continue
+        groups.append(
+            {
+                "params": params,
+                "weight_decay": t.weight_decay if decay else 0.0,
+                "lr_scale": scale if is_head else 1.0,
+            }
+        )
+    return torch.optim.AdamW(groups, lr=t.lr, betas=(t.beta1, t.beta2))
 
 
 def load_reward_model(
@@ -708,6 +783,14 @@ def _train_reward(args) -> int:
     anchor_file = rcfg.get("anchor_file") if anchor_weight > 0 else None
     anchor_batch = int(rcfg.get("anchor_batch", 8))
     anchor_seed = int(rcfg.get("anchor_seed", cfg.train.seed))
+    head_lr_cfg = rcfg.get("head_lr")
+    head_lr = float(head_lr_cfg) if head_lr_cfg is not None else None
+    family_weights = rcfg.get("family_weights") or None
+    if family_weights:
+        family_weights = {str(k): float(v) for k, v in family_weights.items()}
+        print(f"FAMILY_WEIGHTS {json.dumps(family_weights)}", flush=True)
+    if head_lr:
+        print(f"HEAD_LR {head_lr}", flush=True)
     anchor_sha = None
     anchor = None
     if anchor_file:
@@ -760,7 +843,7 @@ def _train_reward(args) -> int:
         if not dev_pairs:
             raise SystemExit("--dev-only needs reward.dev_file")
 
-    optimizer = build_optimizer(model, cfg)
+    optimizer = build_reward_optimizer(model, cfg, head_lr=head_lr)
     total_steps = int(args.max_steps or cfg.train.iters)
     epochs = int(rcfg.get("epochs", 2))
     batches = [
@@ -795,7 +878,7 @@ def _train_reward(args) -> int:
         labels = torch.tensor(np.stack(ls), device=device)
         lr = lr_at(step, cfg.train.lr, cfg.train.warmup_iters, total_steps, cfg.train.min_lr_ratio)
         for g in optimizer.param_groups:
-            g["lr"] = lr
+            g["lr"] = lr * float(g.get("lr_scale", 1.0))
         optimizer.zero_grad(set_to_none=True)
         ctx = (
             torch.autocast(device.type, dtype=dtype)
@@ -806,7 +889,20 @@ def _train_reward(args) -> int:
             scores = model.score(x, labels)
         scores = scores.float()
         r_w, r_l = scores[: len(idx)], scores[len(idx) :]
-        bt_loss = F.softplus(-(r_w - r_l)).mean()
+        pair_losses = F.softplus(-(r_w - r_l))
+        if family_weights:
+            pw = torch.tensor(
+                [
+                    float(family_weights.get(train_pairs[int(i)].get("family", ""), 1.0))
+                    for i in idx
+                ],
+                device=device,
+                dtype=pair_losses.dtype,
+            )
+            pw = pw / pw.mean().clamp(min=1e-8)
+            bt_loss = (pair_losses * pw).mean()
+        else:
+            bt_loss = pair_losses.mean()
         anchor_loss_val = None
         loss = bt_loss
         if anchor is not None:
