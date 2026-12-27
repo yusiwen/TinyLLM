@@ -416,7 +416,10 @@ def load_sft_config(path: str | Path) -> tuple[Config, dict]:
     with open(path, encoding="utf-8") as f:
         raw = yaml.safe_load(f)
     cfg = Config.from_dict({"name": raw["name"], "model": raw["model"], "train": raw["train"]})
-    return cfg, dict(raw.get("sft") or {})
+    sft_cfg = dict(raw.get("sft") or {})
+    if raw.get("lora"):
+        sft_cfg["lora"] = dict(raw["lora"])
+    return cfg, sft_cfg
 
 
 def _resolve_entry(manifest: dict, path: Path) -> dict | None:
@@ -478,6 +481,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-samples", action="store_true", help="skip samples.md")
     ap.add_argument("--no-val", action="store_true", help="skip the story-val re-check")
     ap.add_argument("--report", default=None, help="report path (default: OUT_DIR/report.md)")
+    ap.add_argument("--adapter", default=None, help="load a saved LoRA adapter for --eval-only")
     args = ap.parse_args(argv)
 
     cfg, sft_cfg = load_sft_config(args.config)
@@ -531,6 +535,28 @@ def main(argv: list[str] | None = None) -> int:
         init_from_checkpoint(model, ckpt, expected_tokenizer_sha256=tok_sha)
         init_sha = sha256_file(init_path)
         print(f"INIT_FROM {init_path} step=0 (weights only)")
+
+    lora_cfg = sft_cfg.get("lora")
+    lora_stats = None
+    if lora_cfg:
+        from tinyllm.lora import apply_lora, load_adapter
+
+        lora_stats = apply_lora(
+            model,
+            rank=int(lora_cfg.get("rank", 8)),
+            alpha=float(lora_cfg.get("alpha", 16.0)),
+            dropout=float(lora_cfg.get("dropout", 0.0)),
+            targets=tuple(lora_cfg.get("targets", ("wq", "wk", "wv", "wo"))),
+        )
+        print(
+            "LORA_APPLIED "
+            f"modules={lora_stats['modules']} trainable={lora_stats['trainable_params']} "
+            f"total={lora_stats['total_params']} rank={lora_stats['rank']} "
+            f"alpha={lora_stats['alpha']} targets={lora_stats['targets']}"
+        )
+        if args.adapter:
+            meta = load_adapter(model, args.adapter)
+            print(f"LORA_LOADED {args.adapter} step={meta.get('step')}")
 
     val_split = TokenizedSplit(
         data_dir / "tokenized" / "tok2048" / "val.bin",
@@ -598,11 +624,32 @@ def main(argv: list[str] | None = None) -> int:
         steps=args.max_steps,
     )
     train_wall = time.perf_counter() - t_train
-    ckpt_path = out_dir / "ckpt.pt"
-    save_checkpoint(
-        ckpt_path, base_model, optimizer, step=stats["steps"], cfg=cfg,
-        manifest_sha256=manifest_sha, tokenizer_sha256=tok_sha,
-    )
+    adapter_meta = None
+    if lora_stats is not None:
+        from tinyllm.lora import save_adapter
+
+        ckpt_path = out_dir / "adapter.pt"
+        adapter_meta = save_adapter(
+            ckpt_path,
+            base_model,
+            step=stats["steps"],
+            lora=lora_stats,
+            base_checkpoint=str(init_path),
+            base_checkpoint_sha256=init_sha or "",
+            tokenizer_sha256=tok_sha,
+            manifest_sha256=manifest_sha,
+            config=cfg.to_dict(),
+        )
+        print(
+            f"LORA_ADAPTER {ckpt_path} bytes={adapter_meta['bytes']} "
+            f"sha256={adapter_meta['sha256']}"
+        )
+    else:
+        ckpt_path = out_dir / "ckpt.pt"
+        save_checkpoint(
+            ckpt_path, base_model, optimizer, step=stats["steps"], cfg=cfg,
+            manifest_sha256=manifest_sha, tokenizer_sha256=tok_sha,
+        )
     (out_dir / "config.yaml").write_text(Path(args.config).read_text(encoding="utf-8"))
 
     metrics = {
@@ -683,6 +730,23 @@ def main(argv: list[str] | None = None) -> int:
         "train_wall_s": round(train_wall, 1),
         "mask_rule": "labels=-1 on prompt (incl. Assistant: role pieces); story+EOS scored",
     }
+    if lora_stats is not None:
+        header.update({
+            "checkpoint_kind": "lora_adapter",
+            "adapter_file": str(ckpt_path),
+            "adapter_sha256": adapter_meta["sha256"],
+            "adapter_bytes": adapter_meta["bytes"],
+            "lora_rank": lora_stats["rank"],
+            "lora_alpha": lora_stats["alpha"],
+            "lora_dropout": lora_stats["dropout"],
+            "lora_targets": "/".join(lora_stats["targets"]),
+            "lora_modules": lora_stats["modules"],
+            "lora_trainable_params": lora_stats["trainable_params"],
+            "lora_total_params": lora_stats["total_params"],
+            "lora_trainable_fraction": round(lora_stats["trainable_fraction"], 8),
+        })
+    else:
+        header["checkpoint_kind"] = "full"
     report_path = Path(args.report) if args.report else out_dir / "report.md"
     write_report(report_path, header, metrics)
     print(f"CONFIG_HASH {cfg.config_hash}")

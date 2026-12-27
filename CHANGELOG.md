@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.17.0 — 2026-12-27
+
+### Features
+
+- LoRA arm (PLAN §16.1): `tinyllm/lora.py` (`LoRALinear`, `apply_lora`,
+  `save_adapter`, `load_adapter`, merged-weight helper); `tinyllm/sft.py` gains a
+  `lora:` config block, `--adapter` loading for eval, adapter-only checkpoints and
+  lora fields in the SFT report; config `configs/sft-c11m-100k-lora.yaml`;
+  `tests/test_lora.py`.
+
+### Results (GB10, bf16 autocast, fp32 loss, seed 1234)
+
+- Rank-8 attention LoRA on C-11M, 100k SFT pairs, 2 epochs (3124 steps):
+  147,456 trainable params (1.29 %), adapter file 605,523 bytes, wall 1519.7 s.
+- Held-out pair loss **1.0561** vs base 1.2469 (15.3 % reduction; 98.0 % of the
+  full-fine-tune reduction); pre-registered bar ≤ 1.1496 **met**; checklist
+  **12/12**; val bpb **0.438254** (bar ≤ 0.440544) **met**.
+- Report: `reports/2026-12-27-sft-c11m-100k-lora.md`.
+
 ## v0.16.0 — 2026-12-26
 
 ### Features

@@ -363,6 +363,22 @@ Spearman(RM, length) −.604 → RM-on-RLVR provisionally aligned.
 - Reports: `reports/2026-12-25-recipeL-l0.md`,
   `reports/2026-12-26-recipeL-l1.md`, `reports/2026-12-26-recipeL-l2.md`.
 
+## Phase 4 (v0.17.0) — LoRA rank-8 attention on C-11M (bar met)
+
+Pre-registered PLAN §16.1. `tinyllm/lora.py` wraps the four attention projections
+(`wq`/`wk`/`wv`/`wo`) in every block with rank-8 adapters (alpha 16, B zero-init);
+the base weights stay frozen (147,456 trainable, 1.29 % of C-11M) and the adapter
+checkpoint is saved adapter-only. Config: `configs/sft-c11m-100k-lora.yaml`.
+
+- 3124 steps (2 epochs on the frozen 100k SFT set), lr 1e-3, wall **1519.7 s**;
+  adapter file **605,523 bytes** (~0.58 MB vs the 43.5 MB base checkpoint).
+- Held-out pair loss **1.0561** vs base 1.2469 (Δ 15.3 %), recovering 98.0 % of
+  the full-fine-tune 100k reduction (1.0523, Δ 15.6 %); pre-registered bar
+  ≤ 1.1496 **met**. Checklist **12/12**; story val bpb **0.438254**
+  (Δ_forget +0.001824, bar ≤ 0.440544) **met**.
+- Report: `reports/2026-12-27-sft-c11m-100k-lora.md`. Book chapter 30 is now a
+  measured comparison; see E10.
+
 ## License
 
 MIT — see `LICENSE`. Dataset: TinyStories family, CDLA-Sharing-1.0 (attribution required).
