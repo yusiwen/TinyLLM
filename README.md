@@ -379,6 +379,29 @@ checkpoint is saved adapter-only. Config: `configs/sft-c11m-100k-lora.yaml`.
 - Report: `reports/2026-12-27-sft-c11m-100k-lora.md`. Book chapter 30 is now a
   measured comparison; see E10.
 
+## Phase 4.1 (v0.18.0) — Recipe M RM + verifier mix: protocol completed, strict quality bar missed
+
+Pre-registered PLAN §16.2. One change from Recipe L2: terminal reward
+`0.1 * (1.0 * RM + 5.0 * verifier)` (`reward_source: mix`); every stabilizing
+setting is unchanged (`configs/recipeM-ppo.yaml`).
+
+- 300 steps, wall **4021.9 s**, guard not triggered; retention SFT pair loss
+  **.9692**, val bpb **.402803**, checklist **12/12**, length ratios **.7932×/.8691×**
+  → protocol completed.
+- Held-out RLVR greedy overall **.3225** vs S2 .2988 (**+.0238**; L2 was .3138,
+  so +.0088 over L2), but the pre-registered quality bar missed on all three
+  checks: overall delta +.0237 < +.0500; worst family delta −.1450 < −.0500;
+  only one family improved by ≥+.0500 (subject +.195; two_subjects −.145,
+  target_word +.045, three_sentences 0).
+- Training curves: RM score +4.9743 → +4.1717, true verifier pass .2362 → .2300,
+  completion tokens 179.1 → 172.2, KL mean −.0001 → +.0302.
+- **Honest result: negative.** The pre-registered bar was not changed; the PPO
+  quality line is closed and L2 remains the completed protocol. Because the
+  `quality_bar` block was misplaced at the config top level, the bar was applied
+  to the frozen metrics by `scripts/evaluate_recipeM_bar.py` (recorded in
+  `runs/2026-12-27-recipeM-ppo/metrics.json` and the report); the config is
+  corrected for future runs. Report: `reports/2026-12-27-recipeM-ppo.md`.
+
 ## License
 
 MIT — see `LICENSE`. Dataset: TinyStories family, CDLA-Sharing-1.0 (attribution required).

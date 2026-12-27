@@ -82,6 +82,80 @@ def _normalize_advantages(advantages: torch.Tensor, mask: torch.Tensor) -> torch
     return torch.where(mask, (advantages - mean) / std, torch.zeros_like(advantages))
 
 
+def _combine_terminal_rewards(
+    source: str,
+    rm_scores,
+    true_rewards,
+    *,
+    rm_weight: float = 1.0,
+    verifier_weight: float = 1.0,
+) -> np.ndarray:
+    """Terminal reward before scale/clip: RM, verifier, or a linear mix (Recipe M)."""
+    rm = np.asarray(rm_scores, dtype=np.float64)
+    vr = np.asarray(true_rewards, dtype=np.float64)
+    if source == "rm":
+        return rm
+    if source == "verifier":
+        return vr
+    if source == "mix":
+        return float(rm_weight) * rm + float(verifier_weight) * vr
+    raise ValueError(f"unknown reward source {source!r}")
+
+
+def _evaluate_quality_bar(
+    ppo_overall: float | None,
+    ppo_families: dict,
+    base_overall: float | None,
+    base_families: dict,
+    *,
+    overall_delta_min: float,
+    max_family_drop: float,
+    min_families_improved: int,
+    family_improve_min: float,
+) -> dict:
+    """Recipe M superiority bar: overall delta, worst family drop, improved-family count."""
+    if ppo_overall is None or base_overall is None or not base_families:
+        return {
+            "available": False,
+            "quality_bar_met": False,
+            "overall_delta": None,
+            "family_deltas": {},
+        }
+    deltas = {}
+    for fam in FAMILIES:
+        base = (base_families.get(fam) or {}).get("pass_rate")
+        cur = (ppo_families.get(fam) or {}).get("pass_rate")
+        if base is not None and cur is not None:
+            deltas[fam] = float(cur) - float(base)
+    if len(deltas) < len(FAMILIES):
+        return {
+            "available": False,
+            "quality_bar_met": False,
+            "overall_delta": None,
+            "family_deltas": deltas,
+        }
+    overall_delta = float(ppo_overall) - float(base_overall)
+    worst = min(deltas.values())
+    improved = sum(1 for d in deltas.values() if d >= family_improve_min)
+    met = (
+        overall_delta >= overall_delta_min
+        and worst >= -max_family_drop
+        and improved >= min_families_improved
+    )
+    return {
+        "available": True,
+        "quality_bar_met": bool(met),
+        "overall_delta": overall_delta,
+        "overall_delta_min": overall_delta_min,
+        "worst_family_delta": worst,
+        "max_family_drop": max_family_drop,
+        "families_improved": improved,
+        "min_families_improved": min_families_improved,
+        "family_improve_min": family_improve_min,
+        "family_deltas": deltas,
+    }
+
+
 def _collate(
     records: list[dict], *, max_len: int | None = None
 ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -191,9 +265,12 @@ def main(argv: list[str] | None = None) -> int:
     value_coef = float(pcfg.get("value_coef", 0.5))
     normalize_advantages = bool(pcfg.get("normalize_advantages", False))
     reward_source = str(pcfg.get("reward_source", "rm"))
-    if reward_source not in {"rm", "verifier"}:
+    if reward_source not in {"rm", "verifier", "mix"}:
         raise SystemExit(f"unknown ppo.reward_source {reward_source!r}")
+    reward_rm_weight = float(pcfg.get("reward_rm_weight", 1.0))
+    reward_verifier_weight = float(pcfg.get("reward_verifier_weight", 1.0))
     reward_scale = float(pcfg.get("reward_scale", 1.0))
+    quality_cfg = pcfg.get("quality_bar") or None
     reward_clip_raw = pcfg.get("reward_clip")
     reward_clip = float(reward_clip_raw) if reward_clip_raw is not None else None
     kl_mean_guard_raw = pcfg.get("kl_mean_guard")
@@ -214,7 +291,8 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"PPO start: {total_steps} steps, {prompts_per_step} prompts/step; "
         f"reward_source={reward_source} normalize_adv={normalize_advantages} "
-        f"reward_scale={reward_scale} reward_clip={reward_clip} guard_interval={guard_interval}",
+        f"reward_scale={reward_scale} reward_clip={reward_clip} guard_interval={guard_interval} "
+        f"rm_weight={reward_rm_weight} verifier_weight={reward_verifier_weight}",
         flush=True,
     )
 
@@ -264,10 +342,13 @@ def main(argv: list[str] | None = None) -> int:
         # true verifier reward on the rollout prompts (failure probe and optional reward)
         true_rewards = [verify(t, r["item"]["checks"], tok=tok)[0] for t, r in zip(texts, records)]
         mean_true = float(np.mean(true_rewards)) if true_rewards else float("nan")
-        if reward_source == "rm":
-            terminal_rewards = np.asarray(rm_scores.cpu().numpy(), dtype=np.float64)
-        else:
-            terminal_rewards = np.asarray(true_rewards, dtype=np.float64)
+        terminal_rewards = _combine_terminal_rewards(
+            reward_source,
+            rm_scores.cpu().numpy(),
+            true_rewards,
+            rm_weight=reward_rm_weight,
+            verifier_weight=reward_verifier_weight,
+        )
         terminal_rewards = terminal_rewards * reward_scale
         if reward_clip is not None:
             terminal_rewards = np.clip(terminal_rewards, -reward_clip, reward_clip)
@@ -467,6 +548,19 @@ def main(argv: list[str] | None = None) -> int:
     gbpath = args.grpo_baseline_json or pcfg.get("grpo_baseline_json")
     if gbpath and Path(gbpath).exists():
         grpo_base = json.loads(Path(gbpath).read_text(encoding="utf-8"))
+    quality = None
+    if quality_cfg:
+        base_g = (grpo_base or {}).get("heldout_greedy") or {}
+        quality = _evaluate_quality_bar(
+            held_g.get("sample_pass_rate"),
+            held_g.get("families") or {},
+            base_g.get("sample_pass_rate"),
+            base_g.get("families") or {},
+            overall_delta_min=float(quality_cfg.get("overall_delta_min", 0.05)),
+            max_family_drop=float(quality_cfg.get("max_family_drop", 0.05)),
+            min_families_improved=int(quality_cfg.get("min_families_improved", 2)),
+            family_improve_min=float(quality_cfg.get("family_improve_min", 0.05)),
+        )
     retention_ok = {
         "sft_heldout_loss_le_0.994615": ret["sft_heldout_loss"] <= SFT_HELDOUT_LIMIT,
         "sft_heldout_loss_below_hard_stop_1.041977": ret["sft_heldout_loss"] <= HARD_STOP_LOSS,
@@ -493,6 +587,16 @@ def main(argv: list[str] | None = None) -> int:
         "completed": not guard_triggered,
         "met": not guard_triggered,
     }
+    protocol_ok = (not guard_triggered) and all(retention_ok.values())
+    if quality is not None:
+        quality["protocol_met"] = bool(protocol_ok)
+        quality["recipe_bar_met"] = bool(protocol_ok and quality.get("quality_bar_met"))
+        print(
+            f"QUALITY_BAR quality_bar_met={quality.get('quality_bar_met')} "
+            f"recipe_bar_met={quality['recipe_bar_met']} "
+            f"overall_delta={quality.get('overall_delta')}",
+            flush=True,
+        )
     result = {
         "steps": len(log_rows),
         "train_wall_s": train_wall,
@@ -504,6 +608,9 @@ def main(argv: list[str] | None = None) -> int:
         "length_checks": length_ok,
         "bar": bar,
     }
+    if quality is not None:
+        result["quality_bar"] = quality
+        result["protocol_completed"] = bool(protocol_ok)
     (out_dir / "metrics.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
 
     header = _common_header(
@@ -537,6 +644,8 @@ def main(argv: list[str] | None = None) -> int:
             "value_coef": value_coef,
             "normalize_advantages": normalize_advantages,
             "reward_source": reward_source,
+            "reward_rm_weight": reward_rm_weight,
+            "reward_verifier_weight": reward_verifier_weight,
             "reward_scale": reward_scale,
             "reward_clip": reward_clip,
             "guard_interval": guard_interval,
@@ -546,7 +655,12 @@ def main(argv: list[str] | None = None) -> int:
             "seed": cfg.train.seed,
             "train_wall_s": round(train_wall, 1),
             "hard_stop_loss": HARD_STOP_LOSS,
-            "note": "RM = P3.1 reward model; true verifier pass logged as over-optimization probe",
+            "note": (
+                "terminal reward = 0.1 * (1.0 * RM + 5.0 * verifier); "
+                "true verifier pass logged separately"
+                if reward_source == "mix"
+                else "RM = P3.1 reward model; true verifier pass logged as over-optimization probe"
+            ),
         },
     )
     probe_rows = [
@@ -640,6 +754,28 @@ def main(argv: list[str] | None = None) -> int:
             ),
         ),
     ]
+    if quality is not None:
+        q_rows = [
+            {"check": "overall delta >= min", "value": f"{quality.get('overall_delta')!s} "
+             f"(min {quality.get('overall_delta_min')})"},
+            {
+                "check": "worst family delta >= -max drop",
+                "value": f"{quality.get('worst_family_delta')!s} "
+                f"(min {-float(quality.get('max_family_drop', 0.05)):.4f})",
+            },
+            {"check": "families improved >= min", "value": f"{quality.get('families_improved')} "
+             f"(min {quality.get('min_families_improved')}, threshold "
+             f"{quality.get('family_improve_min')})"},
+            {"check": "quality bar met", "value": quality.get("quality_bar_met")},
+            {"check": "protocol met", "value": quality.get("protocol_met")},
+            {"check": "recipe bar met", "value": quality.get("recipe_bar_met")},
+        ]
+        sections.append(
+            (
+                "Recipe M quality bar (PLAN §16.2)",
+                _md_table(q_rows, ["check", "value"]),
+            )
+        )
     report_path = Path(args.report) if args.report else out_dir / "report.md"
     write_md_report(report_path, "PPO report", header, sections)
     print(f"PPO_DONE steps={len(log_rows)} guard={guard_triggered}")

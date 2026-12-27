@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.18.0 — 2026-12-27
+
+### Features
+
+- Recipe M reward mix (PLAN §16.2): `tinyllm/ppo.py` accepts `reward_source: mix`
+  with `reward_rm_weight` / `reward_verifier_weight`, plus an optional `quality_bar`
+  block and `_evaluate_quality_bar` helper; config `configs/recipeM-ppo.yaml`;
+  `scripts/evaluate_recipeM_bar.py`; `tests/test_recipeM.py`.
+
+### Results (GB10, bf16 autocast, fp32 loss, seed 1234)
+
+- 300 steps (wall 4021.9 s), guard not triggered; retention SFT pair loss .9692,
+  val bpb .402803, checklist 12/12, length .7932×/.8691× → protocol completed.
+- Held-out RLVR greedy overall **.3225** vs S2 .2988 (+.0238; L2 .3138); families
+  subject .88 (+.195), two_subjects .16 (−.145), target_word .25 (+.045),
+  three_sentences 0. **Pre-registered quality bar missed** (overall +.0237 <.05,
+  worst family −.145 < −.05, one family improved ≥.05 < 2) → negative result;
+  PPO quality line closed. Bar applied from frozen metrics by
+  `scripts/evaluate_recipeM_bar.py` (config block placement bug; corrected).
+- Report: `reports/2026-12-27-recipeM-ppo.md`.
+
 ## v0.17.0 — 2026-12-27
 
 ### Features
